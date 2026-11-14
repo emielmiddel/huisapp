@@ -290,11 +290,14 @@
 
   <section id="page-klussen" class="page">
     <div class="card-header" style="margin-bottom:16px;"><span class="icon-badge" style="width:38px; height:38px; font-size:19px; background:var(--blue-bg); color:var(--blue);"><i class="ti ti-list-check"></i></span><h2 style="font-size:19px; font-weight:500; margin:0;">Klussen</h2></div>
-    <div class="toolbar">
+    <div class="toolbar" style="flex-wrap:wrap; gap:10px;">
       <select id="sorteerKlussen">
         <option value="status">Groepeer op status</option>
         <option value="locatie">Groepeer op locatie</option>
       </select>
+      <label style="display:flex; align-items:center; gap:6px; font-size:13px; color:var(--text-muted); margin-left:auto;">
+        <input type="checkbox" id="toonVoltooideKlussen"> Toon voltooide taken
+      </label>
     </div>
     <div id="klussenNormaleWeergave">
       <div class="card" style="margin-bottom:16px;">
@@ -307,6 +310,11 @@
       </div>
     </div>
     <div id="klussenLocatieWeergave" class="hidden"></div>
+    <div id="klussenVoltooidKaart" class="card hidden" style="margin-top:16px;">
+      <div class="card-header"><span class="icon-badge" style="background:var(--surface-2); color:var(--text-muted);"><i class="ti ti-check"></i></span><p class="section-title">Voltooid</p></div>
+      <div id="klussenVoltooidStats" style="font-size:12px; color:var(--text-muted); margin:-6px 0 10px;"></div>
+      <div id="klussenVoltooid"></div>
+    </div>
     <div class="fab-wrap"><button class="fab" id="btnNieuweTaakKlus" style="background:var(--blue-bg); color:var(--blue);" aria-label="Nieuwe klus"><span style="font-weight:800; font-size:15px;">+</span>Nieuwe klus</button></div>
   </section>
 
@@ -429,11 +437,11 @@ window.addEventListener('error', (e)=> toonDebugFout({message: "JS-fout: " + e.m
 window.addEventListener('unhandledrejection', (e)=> toonDebugFout({message: "Onafgehandelde fout: " + (e.reason && e.reason.message || e.reason)}));
 
 async function opslaanGet(key, fallback){
-  try{ const r = await window.storage.get(key, true); return r ? JSON.parse(r.value) : fallback; }
+  try{ const r = localStorage.getItem(key); return r !== null ? JSON.parse(r) : fallback; }
   catch(e){ return fallback; }
 }
 async function opslaanSet(key, value){
-  try{ await window.storage.set(key, JSON.stringify(value), true); }catch(e){}
+  try{ localStorage.setItem(key, JSON.stringify(value)); }catch(e){}
 }
 
 let categorieen = [];
@@ -675,7 +683,7 @@ async function laadTaken(){
     id:r.id, naam:r.naam, categorie:(r.categorieen && r.categorieen.naam) || 'Overig',
     frequentie:r.frequentie, laatstGedaan:r.laatst_gedaan, geplandOp:r.gepland_op,
     voltooid:r.voltooid, volgorde:r.volgorde||0, ditWeekend:r.dit_weekend||false,
-    laatstGedaanDoor:r.laatst_gedaan_door
+    laatstGedaanDoor:r.laatst_gedaan_door, voltooidOp:r.voltooid_op
   }));
 }
 
@@ -876,8 +884,12 @@ function renderTaakRij(taak, {toonDatumVeld}={}){
         <div class="meta">${taak.categorie} · ${sub}</div>
       </div>
       ${statusBadge(status)}
+      ${taak.voltooid ? `
+      <button class="taak-actie-knop" title="Heropenen" onclick="event.stopPropagation(); heropenKlus('${taak.id}')" style="background:var(--surface-2); border:none; color:var(--text-muted); padding:6px 8px; border-radius:8px; font-size:14px;">↺</button>
+      ` : `
       <button class="taak-actie-knop" title="Vandaag afgerond" onclick="event.stopPropagation(); afgerondOp('${taak.id}', lokaleDatumString(new Date()))" style="background:var(--green-bg); border:none; color:var(--green); padding:6px 8px; border-radius:8px; font-size:15px; font-weight:700;">✓</button>
       <button class="taak-actie-knop" title="Zet op dit weekend" onclick="event.stopPropagation(); wisselWeekend('${taak.id}')" style="background:none; border:none; color:${taak.ditWeekend?'var(--pink)':'var(--text-muted)'}; padding:6px; font-size:16px;">${taak.ditWeekend?'★':'☆'}</button>
+      `}
       <button class="taak-actie-knop" style="background:none; border:none; color:var(--text-muted); padding:6px;" onclick="toonCtxMenu(event,'${taak.id}')"><i class="ti ti-dots-vertical"></i></button>
     </div>
   `;
@@ -940,11 +952,31 @@ function renderOnderhoud(){
   renderDashboard();
 }
 
+function renderKlussenVoltooid(){
+  const toonVoltooid = document.getElementById("toonVoltooideKlussen").checked;
+  localStorage.setItem("huisapp-toon-voltooide-klussen", toonVoltooid ? "1" : "0");
+  const kaart = document.getElementById("klussenVoltooidKaart");
+  kaart.classList.toggle("hidden", !toonVoltooid);
+  if(!toonVoltooid) return;
+  const voltooid = taken.filter(t=>t.frequentie === "Eenmalig" && t.voltooid)
+    .sort((a,b)=> new Date(b.voltooidOp||0) - new Date(a.voltooidOp||0));
+  document.getElementById("klussenVoltooid").innerHTML = voltooid.length
+    ? voltooid.map(t=>renderTaakRij(t)).join('')
+    : `<p style="color:var(--text-muted); font-size:13px;">Nog geen voltooide klussen.</p>`;
+  const perPersoon = {};
+  voltooid.forEach(t=>{ const naam = t.laatstGedaanDoor || "onbekend"; perPersoon[naam] = (perPersoon[naam]||0)+1; });
+  document.getElementById("klussenVoltooidStats").textContent = voltooid.length
+    ? "In totaal " + voltooid.length + " · " + Object.keys(perPersoon).sort().map(n=>`${n}: ${perPersoon[n]}`).join(' · ')
+    : "";
+}
+document.getElementById("toonVoltooideKlussen").addEventListener("change", renderKlussenVoltooid);
+
 function renderKlussen(){
   const klussen = taken.filter(t=>t.frequentie === "Eenmalig" && !t.voltooid);
   const modus = document.getElementById("sorteerKlussen").value;
   document.getElementById("klussenNormaleWeergave").classList.toggle("hidden", modus !== "status");
   document.getElementById("klussenLocatieWeergave").classList.toggle("hidden", modus !== "locatie");
+  renderKlussenVoltooid();
 
   if(modus === "locatie"){
     const perLocatie = {};
@@ -1576,10 +1608,12 @@ window.afgerondOp = async function(taakId, datum){
   const taak = taken.find(t=>t.id===taakId);
   if(!taak) return;
   if(taak.frequentie === "Eenmalig"){
+    const nu = new Date().toISOString();
     taak.voltooid = true;
     taak.ditWeekend = false;
     taak.laatstGedaanDoor = huidigProfiel;
-    const {error} = await db.from('taken').update({voltooid:true, dit_weekend:false, laatst_gedaan_door:huidigProfiel}).eq('id', taakId);
+    taak.voltooidOp = nu;
+    const {error} = await db.from('taken').update({voltooid:true, dit_weekend:false, laatst_gedaan_door:huidigProfiel, voltooid_op:nu}).eq('id', taakId);
     if(error){ toonDebugFout(error); return; }
   } else {
     taak.laatstGedaan = datum;
@@ -1589,6 +1623,15 @@ window.afgerondOp = async function(taakId, datum){
     if(error){ toonDebugFout(error); return; }
   }
   renderOnderhoud(); renderKlussen();
+};
+window.heropenKlus = async function(taakId){
+  const taak = taken.find(t=>t.id===taakId);
+  if(!taak) return;
+  taak.voltooid = false;
+  taak.voltooidOp = null;
+  const {error} = await db.from('taken').update({voltooid:false, voltooid_op:null}).eq('id', taakId);
+  if(error){ toonDebugFout(error); return; }
+  renderKlussen();
 };
 window.verwijderTaak = async function(taakId){
   taken = taken.filter(t=>t.id!==taakId);
@@ -1698,6 +1741,7 @@ document.getElementById("btnThema").addEventListener("click", ()=>{
 pasThemaToe(localStorage.getItem("huisapp-thema") || "light");
 
 async function init(){
+  document.getElementById("toonVoltooideKlussen").checked = localStorage.getItem("huisapp-toon-voltooide-klussen") === "1";
   await laadCategorieen();
   await laadTaken();
   vulCategorieSelects();
