@@ -674,11 +674,27 @@ async function laadTaken(){
   taken = data.map(r=>({
     id:r.id, naam:r.naam, categorie:(r.categorieen && r.categorieen.naam) || 'Overig',
     frequentie:r.frequentie, laatstGedaan:r.laatst_gedaan, geplandOp:r.gepland_op,
-    voltooid:r.voltooid, volgorde:r.volgorde||0, ditWeekend:r.dit_weekend||false
+    voltooid:r.voltooid, volgorde:r.volgorde||0, ditWeekend:r.dit_weekend||false,
+    laatstGedaanDoor:r.laatst_gedaan_door
   }));
 }
 
-const BOODSCHAP_CATEGORIEEN = ["Groente en fruit","Zuivel","Brood","Vlees","Conserven","Overig"];
+const BOODSCHAP_CATEGORIEEN = ["Groente en fruit","Zuivel","Brood","Vlees","Conserven","Diepvries","Overig"];
+const BOODSCHAP_TREFWOORDEN = {
+  "Brood": ["brood","stokbrood","croissant","bolletjes","beschuit","krentenbol","baguette"],
+  "Zuivel": ["melk","yoghurt","kaas","boter","room","kwark","vla","ei","eieren","karnemelk"],
+  "Vlees": ["kip","gehakt","worst","vlees","spek","shoarma","vis","zalm","kipfilet","bacon"],
+  "Groente en fruit": ["appel","banaan","sla","tomaat","ui","paprika","prei","aardappel","komkommer","peer","druif","sinaasappel","citroen","wortel","broccoli","spinazie","avocado"],
+  "Conserven": ["blik","pot","saus","pasta","rijst","bonen","soep","olie","azijn","kruiden","bouillon"],
+  "Diepvries": ["pizza","ijs","frites","patat","diepvries","vriezer","loempia","kroket","vissticks","spinazie diepvries"]
+};
+function gokCategorie(naam){
+  const n = naam.toLowerCase();
+  for(const cat of Object.keys(BOODSCHAP_TREFWOORDEN)){
+    if(BOODSCHAP_TREFWOORDEN[cat].some(w=>n.includes(w))) return cat;
+  }
+  return "Overig";
+}
 const WINKELS = ["supermarkt","bouwmarkt","drogist","overig"];
 
 async function laadBoodschappen(){
@@ -689,6 +705,23 @@ async function laadBoodschappen(){
     if(b.categorie && !BOODSCHAP_CATEGORIEEN.includes(b.categorie)) BOODSCHAP_CATEGORIEEN.splice(BOODSCHAP_CATEGORIEEN.length-1, 0, b.categorie);
     if(b.winkel && !WINKELS.includes(b.winkel)) WINKELS.push(b.winkel);
   });
+  await laadBoodschapCategorieVolgorde();
+}
+
+async function laadBoodschapCategorieVolgorde(){
+  const {data, error} = await db.from('boodschap_categorieen').select('*').order('volgorde');
+  if(error){ toonDebugFout(error); return; }
+  const bekend = data.map(r=>r.naam);
+  const nieuweCats = BOODSCHAP_CATEGORIEEN.filter(c=>!bekend.includes(c));
+  BOODSCHAP_CATEGORIEEN.length = 0;
+  BOODSCHAP_CATEGORIEEN.push(...bekend, ...nieuweCats);
+  if(nieuweCats.length) await opslaanBoodschapCategorieVolgorde();
+}
+
+async function opslaanBoodschapCategorieVolgorde(){
+  const rijen = BOODSCHAP_CATEGORIEEN.map((naam, i)=>({naam, volgorde:i}));
+  const {error} = await db.from('boodschap_categorieen').upsert(rijen, {onConflict:'naam'});
+  if(error) toonDebugFout(error);
 }
 
 async function laadLinks(){
@@ -829,9 +862,11 @@ function renderTaakRij(taak, {toonDatumVeld}={}){
   const info = catInfo(taak.categorie);
   const {status} = berekenStatus(taak);
   const st = STATUS_STYLE[status];
+  const doorWie = taak.laatstGedaanDoor ? ` (${taak.laatstGedaanDoor})` : "";
   const sub = taak.frequentie === "Eenmalig"
-    ? (taak.geplandOp ? "Gepland op " + formatDatumNL(taak.geplandOp) : "Nog niet gepland")
-    : taak.frequentie + " · laatst gedaan " + formatDatumNL(taak.laatstGedaan);
+    ? (taak.voltooid ? "Afgerond door " + (taak.laatstGedaanDoor || "onbekend")
+      : taak.geplandOp ? "Gepland op " + formatDatumNL(taak.geplandOp) : "Nog niet gepland")
+    : taak.frequentie + " · laatst gedaan " + formatDatumNL(taak.laatstGedaan) + doorWie;
   return `
     <div class="taak-item" data-taak-id="${taak.id}" style="border-left-color:${st.fg};" oncontextmenu="toonCtxMenu(event,'${taak.id}'); return false;">
       <span class="sleep-handle" style="cursor:grab; padding:10px 8px 10px 0; display:flex; align-items:center; font-size:16px; font-weight:700; color:${st.fg}; letter-spacing:-2px; line-height:1;">⋮⋮</span>
@@ -1193,32 +1228,120 @@ window.kiesWinkel = function(w){ huidigeWinkel = w; renderWinkelStrip(); renderB
 function renderBoodschappenTab(){
   const items = boodschappen.filter(b=>b.winkel === huidigeWinkel);
   const el = document.getElementById("boodschappenTabLijst");
-  if(items.length === 0){ el.innerHTML = `<p style="color:var(--text-muted); font-size:13px;">Lijstje voor ${huidigeWinkel} is leeg.</p>`; return; }
+  const volgordeKnop = huidigeWinkel === "supermarkt"
+    ? `<div style="display:flex; justify-content:flex-end; margin-bottom:8px;"><button onclick="toonCategorieVolgordeModal()" style="font-size:12px; padding:6px 12px; background:var(--surface-2); border-radius:999px;">↕ Volgorde categorieën</button></div>`
+    : "";
+  if(items.length === 0){ el.innerHTML = volgordeKnop + `<p style="color:var(--text-muted); font-size:13px;">Lijstje voor ${huidigeWinkel} is leeg.</p>`; return; }
+  const itemRij = (i)=>`<div class="boodschap-item">
+      <input type="checkbox" onchange="verwijderBoodschap('${i.id}')">
+      <span style="flex:1;">${i.naam}</span>
+      <span onclick="bewerkBoodschap('${i.id}')" style="cursor:pointer; color:var(--text-muted); padding:2px 4px;">✎</span>
+    </div>`;
   if(huidigeWinkel === "supermarkt"){
     const groepen = {};
     items.forEach(i=>{ (groepen[i.categorie] = groepen[i.categorie]||[]).push(i); });
-    el.innerHTML = [...BOODSCHAP_CATEGORIEEN].sort((a,b)=>a.localeCompare(b)).filter(c=>groepen[c]).map(cat=>`
+    el.innerHTML = volgordeKnop + BOODSCHAP_CATEGORIEEN.filter(c=>groepen[c]).map(cat=>`
       <div class="card" style="margin-bottom:12px;">
         <p class="section-title">${cat}</p>
-        ${groepen[cat].map(i=>`<div class="boodschap-item"><input type="checkbox" onchange="verwijderBoodschap('${i.id}')">${i.naam}</div>`).join('')}
+        ${groepen[cat].map(itemRij).join('')}
       </div>
     `).join('');
   } else {
-    el.innerHTML = `<div class="card">${items.map(i=>`<div class="boodschap-item"><input type="checkbox" onchange="verwijderBoodschap('${i.id}')">${i.naam}</div>`).join('')}</div>`;
+    el.innerHTML = volgordeKnop + `<div class="card">${items.map(itemRij).join('')}</div>`;
   }
 }
+
+window.bewerkBoodschap = function(id){
+  const item = boodschappen.find(b=>b.id===id);
+  if(!item) return;
+  toonModal(`
+    <h3>Boodschap bewerken</h3>
+    <label>Naam</label>
+    <input type="text" id="nieuweBoodschapNaam" value="${item.naam}" onkeydown="if(event.key==='Enter') opslaanBewerkteBoodschap('${id}')">
+    <label>Winkel</label>
+    <select id="nieuweBoodschapWinkel">${[...WINKELS].sort((a,b)=>a.localeCompare(b)).map(w=>`<option value="${w}" ${w===item.winkel?'selected':''}>${w}</option>`).join('')}</select>
+    <div id="boodschapCatVeld" class="${item.winkel!=='supermarkt'?'hidden':''}">
+      <label>Categorie</label>
+      <select id="nieuweBoodschapCat">${[...BOODSCHAP_CATEGORIEEN].map(c=>`<option ${c===item.categorie?'selected':''}>${c}</option>`).join('')}<option value="__nieuw__">+ Nieuwe categorie...</option></select>
+      <input type="text" id="nieuweBoodschapCatNaam" class="hidden" placeholder="Naam nieuwe categorie">
+    </div>
+    <div id="modalError" style="color:var(--red); font-size:12px; height:14px;"></div>
+    <div class="modal-actions">
+      <button onclick="verwijderBoodschap('${id}'); sluitModal();" style="color:var(--red);">Verwijderen</button>
+      <button onclick="sluitModal()">Annuleren</button>
+      <button class="primary" onclick="opslaanBewerkteBoodschap('${id}')">Opslaan</button>
+    </div>
+  `);
+  document.getElementById("nieuweBoodschapWinkel").addEventListener("change", (e)=>{
+    document.getElementById("boodschapCatVeld").classList.toggle("hidden", e.target.value !== "supermarkt");
+  });
+  document.getElementById("nieuweBoodschapCat").addEventListener("change", (e)=>{
+    document.getElementById("nieuweBoodschapCatNaam").classList.toggle("hidden", e.target.value !== "__nieuw__");
+  });
+  document.getElementById("nieuweBoodschapNaam").focus();
+};
+window.opslaanBewerkteBoodschap = async function(id){
+  const naam = document.getElementById("nieuweBoodschapNaam").value.trim();
+  const winkel = document.getElementById("nieuweBoodschapWinkel").value;
+  let categorie = "Overig";
+  if(winkel === "supermarkt"){
+    categorie = document.getElementById("nieuweBoodschapCat").value;
+    const nieuweCatNaam = document.getElementById("nieuweBoodschapCatNaam").value.trim();
+    if(categorie === "__nieuw__"){
+      if(!nieuweCatNaam){ document.getElementById("modalError").textContent = "Vul een naam voor de nieuwe categorie in."; return; }
+      categorie = nieuweCatNaam;
+      if(!BOODSCHAP_CATEGORIEEN.includes(categorie)){ BOODSCHAP_CATEGORIEEN.splice(BOODSCHAP_CATEGORIEEN.length-1, 0, categorie); opslaanBoodschapCategorieVolgorde(); }
+    }
+  }
+  if(!naam){ document.getElementById("modalError").textContent = "Vul een naam in."; return; }
+  const {error} = await db.from('boodschappen').update({naam, categorie, winkel}).eq('id', id);
+  if(error){ document.getElementById("modalError").textContent = "Opslaan mislukt."; return; }
+  const item = boodschappen.find(b=>b.id===id);
+  item.naam = naam; item.categorie = categorie; item.winkel = winkel;
+  renderBoodschappenPreview();
+  renderWinkelStrip();
+  renderBoodschappenTab();
+  sluitModal();
+};
+
+window.toonCategorieVolgordeModal = function(){
+  toonModal(`
+    <h3>Volgorde categorieën</h3>
+    <p style="font-size:12px; color:var(--text-muted); margin-top:-4px;">Sleep naar de volgorde van je looproute door de supermarkt.</p>
+    <div id="categorieVolgordeLijst">
+      ${BOODSCHAP_CATEGORIEEN.map(c=>`<div class="boodschap-item" data-cat="${c}" style="background:var(--surface-2); border-radius:8px; padding:8px 10px; margin-bottom:6px;">
+        <i class="ti ti-grip-vertical sleep-handle" style="color:var(--text-muted); cursor:grab; font-size:14px;"></i>
+        <span style="flex:1;">${c}</span>
+      </div>`).join('')}
+    </div>
+    <div class="modal-actions">
+      <button class="primary" onclick="sluitModal()">Klaar</button>
+    </div>
+  `);
+  new Sortable(document.getElementById("categorieVolgordeLijst"), {
+    animation:150, forceFallback:true, handle:".sleep-handle",
+    onEnd: async ()=>{
+      const nieuweVolgorde = [...document.querySelectorAll("#categorieVolgordeLijst [data-cat]")].map(el=>el.dataset.cat);
+      BOODSCHAP_CATEGORIEEN.length = 0;
+      BOODSCHAP_CATEGORIEEN.push(...nieuweVolgorde);
+      await opslaanBoodschapCategorieVolgorde();
+      renderBoodschappenPreview();
+      renderBoodschappenTab();
+    }
+  });
+};
 document.getElementById("btnNieuwBoodschapTab").addEventListener("click", ()=> document.getElementById("btnNieuwBoodschap").click());
 document.getElementById("btnNieuwBoodschap").addEventListener("click", ()=>{
   toonModal(`
     <h3>Nieuwe boodschap</h3>
     <label>Naam</label>
-    <input type="text" id="nieuweBoodschapNaam" placeholder="bv. Melk">
+    <input type="text" id="nieuweBoodschapNaam" placeholder="bv. Melk" onkeydown="if(event.key==='Enter') opslaanNieuweBoodschap()">
     <label>Winkel</label>
-    <select id="nieuweBoodschapWinkel">${[...WINKELS].sort((a,b)=>a.localeCompare(b)).map(w=>`<option value="${w}">${w}</option>`).join('')}<option value="__nieuw__">+ Nieuw type winkel...</option></select>
+    <select id="nieuweBoodschapWinkel">${[...WINKELS].sort((a,b)=>a.localeCompare(b)).map(w=>`<option value="${w}" ${w==='supermarkt'?'selected':''}>${w}</option>`).join('')}<option value="__nieuw__">+ Nieuw type winkel...</option></select>
     <input type="text" id="nieuweWinkelNaam" class="hidden" placeholder="Naam nieuw winkeltype">
     <div id="boodschapCatVeld">
       <label>Categorie</label>
-      <select id="nieuweBoodschapCat">${[...BOODSCHAP_CATEGORIEEN].sort((a,b)=>a.localeCompare(b)).map(c=>`<option>${c}</option>`).join('')}<option value="__nieuw__">+ Nieuwe categorie...</option></select>
+      <select id="nieuweBoodschapCat">${[...BOODSCHAP_CATEGORIEEN].map(c=>`<option>${c}</option>`).join('')}<option value="__nieuw__">+ Nieuwe categorie...</option></select>
       <input type="text" id="nieuweBoodschapCatNaam" class="hidden" placeholder="Naam nieuwe categorie">
     </div>
     <div id="modalError" style="color:var(--red); font-size:12px; height:14px;"></div>
@@ -1231,6 +1354,11 @@ document.getElementById("btnNieuwBoodschap").addEventListener("click", ()=>{
     document.getElementById("boodschapCatVeld").classList.toggle("hidden", e.target.value !== "supermarkt");
     document.getElementById("nieuweWinkelNaam").classList.toggle("hidden", e.target.value !== "__nieuw__");
   });
+  document.getElementById("nieuweBoodschapNaam").addEventListener("input", (e)=>{
+    const catSelect = document.getElementById("nieuweBoodschapCat");
+    if(e.target.value.trim()) catSelect.value = gokCategorie(e.target.value);
+  });
+  document.getElementById("nieuweBoodschapNaam").focus();
   document.getElementById("nieuweBoodschapCat").addEventListener("change", (e)=>{
     document.getElementById("nieuweBoodschapCatNaam").classList.toggle("hidden", e.target.value !== "__nieuw__");
   });
@@ -1251,7 +1379,7 @@ window.opslaanNieuweBoodschap = async function(){
     if(categorie === "__nieuw__"){
       if(!nieuweCatNaam){ document.getElementById("modalError").textContent = "Vul een naam voor de nieuwe categorie in."; return; }
       categorie = nieuweCatNaam;
-      if(!BOODSCHAP_CATEGORIEEN.includes(categorie)) BOODSCHAP_CATEGORIEEN.splice(BOODSCHAP_CATEGORIEEN.length-1, 0, categorie);
+      if(!BOODSCHAP_CATEGORIEEN.includes(categorie)){ BOODSCHAP_CATEGORIEEN.splice(BOODSCHAP_CATEGORIEEN.length-1, 0, categorie); opslaanBoodschapCategorieVolgorde(); }
     }
   }
   if(!naam){ document.getElementById("modalError").textContent = "Vul een naam in."; return; }
@@ -1450,12 +1578,14 @@ window.afgerondOp = async function(taakId, datum){
   if(taak.frequentie === "Eenmalig"){
     taak.voltooid = true;
     taak.ditWeekend = false;
-    const {error} = await db.from('taken').update({voltooid:true, dit_weekend:false}).eq('id', taakId);
+    taak.laatstGedaanDoor = huidigProfiel;
+    const {error} = await db.from('taken').update({voltooid:true, dit_weekend:false, laatst_gedaan_door:huidigProfiel}).eq('id', taakId);
     if(error){ toonDebugFout(error); return; }
   } else {
     taak.laatstGedaan = datum;
     taak.ditWeekend = false;
-    const {error} = await db.from('taken').update({laatst_gedaan: datum, dit_weekend:false}).eq('id', taakId);
+    taak.laatstGedaanDoor = huidigProfiel;
+    const {error} = await db.from('taken').update({laatst_gedaan: datum, dit_weekend:false, laatst_gedaan_door:huidigProfiel}).eq('id', taakId);
     if(error){ toonDebugFout(error); return; }
   }
   renderOnderhoud(); renderKlussen();
@@ -1973,6 +2103,7 @@ function renderLijstjeInhoud(){
       <div class="card-header">
         <p class="section-title" style="margin:0;">${lijst?lijst.naam:''}</p>
         <span style="margin-left:auto; font-size:12px; color:var(--text-muted);">${klaar}/${lijstjeItems.length}${lijstjeItems.length>0 && klaar===lijstjeItems.length?' — compleet ✓':''}</span>
+        <button title="Alles weer uitvinken" onclick="resetLijstje()" style="background:none; border:none; color:var(--text-muted); padding:6px;">⟲</button>
         <button onclick="verwijderLijstje('${huidigLijstjeId}')" style="background:none; border:none; color:var(--red); padding:6px;">✕</button>
       </div>
       <div id="lijstjeItemsLijst"></div>
@@ -1987,14 +2118,29 @@ function renderLijstjeInhoud(){
 }
 function renderLijstjeItemsLijst(){
   const el = document.getElementById('lijstjeItemsLijst');
-  el.innerHTML = lijstjeItems.length ? lijstjeItems.map(i=>`
-    <div class="boodschap-item" style="${i.afgevinkt?'opacity:.5; text-decoration:line-through;':''}">
+  if(!lijstjeItems.length){ el.innerHTML = `<p style="color:var(--text-muted); font-size:13px;">Nog leeg.</p>`; return; }
+  el.innerHTML = lijstjeItems.map(i=>`
+    <div class="boodschap-item" data-id="${i.id}" style="${i.afgevinkt?'opacity:.5; text-decoration:line-through;':''}">
+      <span class="sleep-handle" style="cursor:grab; color:var(--text-muted); font-weight:700; letter-spacing:-2px;">⋮⋮</span>
       <input type="checkbox" ${i.afgevinkt?'checked':''} onchange="wisselLijstjeItem('${i.id}', this.checked)">
       <span style="flex:1;">${i.tekst}</span>
       <span onclick="verwijderLijstjeItem('${i.id}')" style="cursor:pointer; color:var(--red); margin-left:6px;">✕</span>
     </div>
-  `).join('') : `<p style="color:var(--text-muted); font-size:13px;">Nog leeg.</p>`;
+  `).join('');
+  new Sortable(el, {animation:150, forceFallback:true, handle:".sleep-handle", onEnd:async ()=>{
+    const ids = [...el.querySelectorAll("[data-id]")].map(x=>x.dataset.id);
+    ids.forEach((id,i)=>{ const item = lijstjeItems.find(x=>x.id===id); if(item) item.volgorde = i; });
+    await Promise.all(ids.map((id,i)=> db.from('lijstje_items').update({volgorde:i}).eq('id', id)));
+  }});
 }
+window.resetLijstje = async function(){
+  if(!confirm('Alle items in deze lijst weer uitvinken?')) return;
+  await db.from('lijstje_items').update({afgevinkt:false}).eq('lijstje_id', huidigLijstjeId);
+  lijstjeItems.forEach(i=>i.afgevinkt=false);
+  renderLijstjeItemsLijst();
+  renderLijstjeInhoud();
+  renderLijstjesStrip();
+};
 window.wisselLijstjeItem = async function(id, afgevinkt){
   const {error} = await db.from('lijstje_items').update({afgevinkt}).eq('id', id);
   if(error){ toonDebugFout(error); return; }
