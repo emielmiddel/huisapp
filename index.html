@@ -475,22 +475,13 @@ let links = [];
 let boodschappen = [];
 let agendaNotities = [];
 let boodschapProducten = [];
+let maaltijdRecepten = []; // {id, naam, type:'maaltijd'|'smoothie', ingredienten:[{id,naam,hoeveelheid,winkel,categorie}]}
 let wizardStap = 0;
-let wizardGeselecteerd = new Map(); // productId -> hoeveelheid
+let wizardMaaltijdenGeselecteerd = new Set(); // recept-ids (type='maaltijd')
+let wizardSmoothiesGeselecteerd = new Set(); // recept-ids (type='smoothie')
+let wizardGeselecteerd = new Map(); // productId -> hoeveelheid (vaste basisproducten)
 let wizardLosseItems = [];
-let wizardMaaltijdItems = [];
-let wizardSmoothieGeselecteerd = new Set();
-const SMOOTHIE_INGREDIENTEN = [
-  {naam:"Avocado", winkel:"jumbo", categorie:"Groente en fruit"},
-  {naam:"Peren", winkel:"jumbo", categorie:"Groente en fruit"},
-  {naam:"Kiemgroente", winkel:"jumbo", categorie:"Groente en fruit"},
-  {naam:"Plantaardige melk", winkel:"jumbo", categorie:"Drinken"},
-  {naam:"Mango", winkel:"jumbo", categorie:"Groente en fruit"},
-  {naam:"Doperwten (diepvries)", winkel:"jumbo", categorie:"Diepvries"},
-  {naam:"Dadels", winkel:"jumbo", categorie:"Ontbijt en broodbeleg"},
-  {naam:"Appel", winkel:"jumbo", categorie:"Groente en fruit"},
-  {naam:"Komkommer", winkel:"jumbo", categorie:"Groente en fruit"}
-];
+let wizardOpVoorraad = new Set(); // naam.toLowerCase() van dingen die je al in huis hebt (voorraad-check stap)
 
 async function laadCategorieen(){
   const {data, error} = await db.from('categorieen').select('*').eq('context','onderhoud');
@@ -781,6 +772,17 @@ async function laadBoodschapProducten(){
     id:r.id, naam:r.naam, winkel:r.winkel, categorie:r.categorie,
     standaardHoeveelheid:r.standaard_hoeveelheid, altijdChecken:r.altijd_checken,
     voorWie:r.voor_wie, notitie:r.notitie, jumboUrl:r.jumbo_url
+  }));
+}
+
+async function laadMaaltijdRecepten(){
+  const {data:mData, error:mErr} = await db.from('boodschap_maaltijden').select('*');
+  if(mErr){ toonDebugFout(mErr); return; }
+  const {data:iData, error:iErr} = await db.from('boodschap_maaltijd_ingredienten').select('*').order('volgorde');
+  if(iErr){ toonDebugFout(iErr); return; }
+  maaltijdRecepten = mData.map(m=>({
+    id:m.id, naam:m.naam, type:m.type,
+    ingredienten: iData.filter(i=>i.maaltijd_id===m.id).map(i=>({id:i.id, naam:i.naam, hoeveelheid:i.hoeveelheid, winkel:i.winkel, categorie:i.categorie}))
   }));
 }
 
@@ -1486,41 +1488,57 @@ window.kiesBoodschapSub = function(sub){
   if(sub==="catalogus") renderCatalogus();
 };
 
-const WIZARD_STAP_LABELS = ["Maaltijden","Smoothies","Vaste check","Extra dingen","Overzicht"];
+const WIZARD_STAP_LABELS = ["Maaltijden","Smoothies","Basis & extra","Voorraad check","Overzicht"];
 
-function verzamelAlleWizardItems(){
-  const rijen = [];
+/* --- Pool: alles wat je zou willen hebben (nog vóór de voorraad-check) --- */
+function verzamelRuwePoolItems(){
+  const items = [];
+  maaltijdRecepten.filter(m=>m.type==='maaltijd' && wizardMaaltijdenGeselecteerd.has(m.id)).forEach(m=>{
+    m.ingredienten.forEach(ing=>items.push({naam:ing.naam, hoeveelheid:ing.hoeveelheid, winkel:ing.winkel, categorie:ing.categorie, bron:m.naam}));
+  });
+  maaltijdRecepten.filter(m=>m.type==='smoothie' && wizardSmoothiesGeselecteerd.has(m.id)).forEach(m=>{
+    m.ingredienten.forEach(ing=>items.push({naam:ing.naam, hoeveelheid:ing.hoeveelheid, winkel:ing.winkel, categorie:ing.categorie, bron:m.naam}));
+  });
   boodschapProducten.filter(p=>wizardGeselecteerd.has(p.id)).forEach(p=>{
     const hv = (wizardGeselecteerd.get(p.id)||"").trim();
-    rijen.push({naam: hv ? `${p.naam} (${hv})` : p.naam, categorie:p.categorie, winkel:p.winkel});
+    items.push({naam:p.naam, hoeveelheid: hv || p.standaardHoeveelheid || "", winkel:p.winkel, categorie:p.categorie, bron:"vaste basis"});
   });
-  wizardSmoothieGeselecteerd.forEach(naam=>{
-    const ing = SMOOTHIE_INGREDIENTEN.find(x=>x.naam===naam);
-    if(ing) rijen.push({naam:ing.naam, categorie:ing.categorie, winkel:ing.winkel});
+  wizardLosseItems.forEach(it=>items.push({naam:it.naam, hoeveelheid:it.hoeveelheid, winkel:it.winkel, categorie:it.categorie, bron:"los"}));
+  return items;
+}
+/* Zelfde ingrediënt uit meerdere bronnen (bv. pasta in 2 maaltijden) wordt 1 regel */
+function samengevoegdePool(){
+  const map = new Map();
+  verzamelRuwePoolItems().forEach(it=>{
+    const key = it.naam.trim().toLowerCase();
+    if(map.has(key)){
+      const b = map.get(key);
+      if(it.hoeveelheid && b.hoeveelheid && !b.hoeveelheid.includes(it.hoeveelheid)) b.hoeveelheid += ' + ' + it.hoeveelheid;
+      else if(it.hoeveelheid && !b.hoeveelheid) b.hoeveelheid = it.hoeveelheid;
+      if(it.bron && !b.bronnen.includes(it.bron)) b.bronnen.push(it.bron);
+    } else {
+      map.set(key, {naam:it.naam, hoeveelheid:it.hoeveelheid||"", winkel:it.winkel, categorie:it.categorie, bronnen: it.bron?[it.bron]:[]});
+    }
   });
-  wizardMaaltijdItems.forEach(it=>rijen.push({naam:it.naam, categorie:it.categorie, winkel:it.winkel}));
-  wizardLosseItems.forEach(it=>{
-    const hv = (it.hoeveelheid||"").trim();
-    rijen.push({naam: hv ? `${it.naam} (${hv})` : it.naam, categorie:it.categorie, winkel:it.winkel});
-  });
-  return rijen;
+  return [...map.values()];
 }
 function wizardReset(){
   wizardStap = 0;
+  wizardMaaltijdenGeselecteerd = new Set();
+  wizardSmoothiesGeselecteerd = new Set();
   wizardGeselecteerd = new Map();
   wizardLosseItems = [];
-  wizardMaaltijdItems = [];
-  wizardSmoothieGeselecteerd = new Set();
+  wizardOpVoorraad = new Set();
 }
 
 function renderWizard(){
   const el = document.getElementById("wizardInhoud");
   if(!el) return;
   let inner = "";
-  if(wizardStap===0) inner = renderWizardMaaltijden();
-  else if(wizardStap===1) inner = renderWizardSmoothies();
-  else if(wizardStap===2) inner = renderWizardVast();
-  else if(wizardStap===3) inner = renderWizardLos();
+  if(wizardStap===0) inner = renderWizardRecepten('maaltijd');
+  else if(wizardStap===1) inner = renderWizardRecepten('smoothie');
+  else if(wizardStap===2) inner = renderWizardVast() + renderWizardLos();
+  else if(wizardStap===3) inner = renderWizardVoorraadCheck();
   else inner = renderWizardOverzicht();
 
   const nav = `
@@ -1538,43 +1556,111 @@ function renderWizard(){
 window.wizardVorige = function(){ if(wizardStap>0){ wizardStap--; renderWizard(); } };
 window.wizardVolgende = function(){ if(wizardStap<WIZARD_STAP_LABELS.length-1){ wizardStap++; renderWizard(); } };
 
-function renderWizardMaaltijden(){
-  const items = wizardMaaltijdItems.map((it,i)=>`
-    <div class="boodschap-item" style="background:var(--surface-2); border-radius:8px; padding:8px 10px; margin-bottom:6px;">
-      <span style="flex:1;">${it.naam}</span>
-      <span onclick="wizardVerwijderMaaltijd(${i})" style="cursor:pointer; color:var(--text-muted); padding:2px 6px;">✕</span>
-    </div>`).join('');
+/* --- Stap 1 & 2: maaltijden / smoothies als herbruikbare recepten --- */
+function renderWizardRecepten(type){
+  const geselecteerd = type==='maaltijd' ? wizardMaaltijdenGeselecteerd : wizardSmoothiesGeselecteerd;
+  const recepten = maaltijdRecepten.filter(m=>m.type===type).sort((a,b)=>a.naam.localeCompare(b.naam));
+  const label = type==='maaltijd' ? 'maaltijd' : 'smoothie';
+  const lijst = recepten.map(m=>{
+    const aan = geselecteerd.has(m.id);
+    return `<div class="boodschap-item" style="background:${aan?'var(--green-bg)':'var(--surface-2)'}; border-radius:8px; padding:8px 10px; margin-bottom:6px;">
+      <span onclick="wizardReceptToggle('${type}','${m.id}')" style="cursor:pointer; flex:1;">${m.naam} <span style="color:var(--text-muted); font-size:12px;">(${m.ingredienten.length} ingr.)</span></span>
+      <span onclick="wizardReceptToggle('${type}','${m.id}')" style="cursor:pointer; color:${aan?'var(--green)':'var(--text-muted)'}; font-size:18px;">${aan?'✓':'○'}</span>
+      <span onclick="bewerkRecept('${m.id}')" style="cursor:pointer; color:var(--text-muted); padding:2px 4px;">✎</span>
+    </div>`;
+  }).join('');
   return `
-    <p style="font-size:13px; color:var(--text-muted); margin-top:-4px;">Welke maaltijden / maaltijdpakketten heb je deze ronde nodig? (komen automatisch bij groente en fruit terecht)</p>
-    ${items}
-    <div style="display:flex; gap:6px; margin-bottom:4px;">
-      <input type="text" id="wizardMaaltijdNaam" placeholder="bv. verspakket pasta pesto" style="flex:1;" onkeydown="if(event.key==='Enter') wizardVoegMaaltijdToe()">
-      <button onclick="wizardVoegMaaltijdToe()">+ Toevoegen</button>
-    </div>
+    <p style="font-size:13px; color:var(--text-muted); margin-top:-4px;">Kies welke ${label}(s) je deze ronde wilt maken. De ingrediënten komen pas ná de voorraad-check op de boodschappenlijst.</p>
+    ${lijst || `<p style="font-size:13px; color:var(--text-muted);">Nog geen ${label}s opgeslagen.</p>`}
+    <button onclick="toonNieuwReceptModal('${type}')" style="margin-top:4px;">+ Nieuwe ${label}</button>
   `;
 }
-window.wizardVoegMaaltijdToe = function(){
-  const naam = document.getElementById("wizardMaaltijdNaam").value.trim();
-  if(!naam) return;
-  wizardMaaltijdItems.push({naam, winkel:"jumbo", categorie:"Groente en fruit"});
+window.wizardReceptToggle = function(type, id){
+  const set = type==='maaltijd' ? wizardMaaltijdenGeselecteerd : wizardSmoothiesGeselecteerd;
+  if(set.has(id)) set.delete(id); else set.add(id);
   renderWizard();
 };
-window.wizardVerwijderMaaltijd = function(i){ wizardMaaltijdItems.splice(i,1); renderWizard(); };
-
-function renderWizardSmoothies(){
-  return `
-    <p style="font-size:13px; color:var(--text-muted); margin-top:-4px;">Tik aan welke smoothie-ingrediënten je nodig hebt.</p>
-    ${SMOOTHIE_INGREDIENTEN.map(ing=>{
-      const aan = wizardSmoothieGeselecteerd.has(ing.naam);
-      return `<div class="boodschap-item" style="cursor:pointer; background:${aan?'var(--green-bg)':'var(--surface-2)'}; border-radius:8px; padding:8px 10px; margin-bottom:6px;" onclick="wizardSmoothieToggle('${ing.naam}')">
-        <span style="flex:1;">${ing.naam}</span>
-        <span style="color:${aan?'var(--green)':'var(--text-muted)'}; font-size:18px;">${aan?'✓':'○'}</span>
-      </div>`;
-    }).join('')}
-  `;
+window.toonNieuwReceptModal = function(type, bestaandId){
+  const bestaand = bestaandId ? maaltijdRecepten.find(m=>m.id===bestaandId) : null;
+  window._receptIngredienten = bestaand ? bestaand.ingredienten.map(i=>({...i})) : [{naam:"",hoeveelheid:"",winkel:"jumbo",categorie:"Overig"}];
+  const label = type==='maaltijd' ? 'maaltijd' : 'smoothie';
+  const titel = bestaand ? `${label.charAt(0).toUpperCase()+label.slice(1)} bewerken` : `Nieuwe ${label}`;
+  toonModal(`
+    <h3>${titel}</h3>
+    <label>Naam</label>
+    <input type="text" id="receptNaam" value="${bestaand?bestaand.naam:""}" placeholder="bv. Pasta met spinazie en spekjes">
+    <label style="margin-top:8px;">Ingrediënten</label>
+    <div id="receptIngredientenLijst"></div>
+    <button onclick="receptIngredientToevoegen()" style="font-size:12px; margin-bottom:8px;">+ Ingrediënt</button>
+    <div id="modalError" style="color:var(--red); font-size:12px; height:14px;"></div>
+    <div class="modal-actions">
+      ${bestaand ? `<button onclick="verwijderRecept('${bestaand.id}'); sluitModal();" style="color:var(--red);">Verwijderen</button>` : ''}
+      <button onclick="sluitModal()">Annuleren</button>
+      <button class="primary" onclick="opslaanRecept('${type}'${bestaand?`,'${bestaand.id}'`:''})">Opslaan</button>
+    </div>
+  `);
+  tekenReceptIngredienten();
+  document.getElementById("receptNaam").focus();
+};
+function tekenReceptIngredienten(){
+  const el = document.getElementById("receptIngredientenLijst");
+  if(!el) return;
+  el.innerHTML = window._receptIngredienten.map((ing,i)=>`
+    <div style="display:flex; gap:4px; margin-bottom:4px;">
+      <input type="text" value="${ing.naam}" placeholder="naam" oninput="window._receptIngredienten[${i}].naam=this.value" style="flex:2;">
+      <input type="text" value="${ing.hoeveelheid||''}" placeholder="hoeveelheid" oninput="window._receptIngredienten[${i}].hoeveelheid=this.value" style="flex:1;">
+      <select onchange="window._receptIngredienten[${i}].winkel=this.value" style="width:auto;">${["lidl","jumbo","ah","overig"].map(w=>`<option value="${w}" ${w===ing.winkel?'selected':''}>${w}</option>`).join('')}</select>
+      <span onclick="receptIngredientVerwijderen(${i})" style="cursor:pointer; color:var(--text-muted); padding:4px 6px;">✕</span>
+    </div>
+  `).join('');
 }
-window.wizardSmoothieToggle = function(naam){
-  if(wizardSmoothieGeselecteerd.has(naam)) wizardSmoothieGeselecteerd.delete(naam); else wizardSmoothieGeselecteerd.add(naam);
+window.receptIngredientToevoegen = function(){
+  window._receptIngredienten.push({naam:"",hoeveelheid:"",winkel:"jumbo",categorie:"Overig"});
+  tekenReceptIngredienten();
+};
+window.receptIngredientVerwijderen = function(i){
+  window._receptIngredienten.splice(i,1);
+  tekenReceptIngredienten();
+};
+window.opslaanRecept = async function(type, id){
+  const naam = document.getElementById("receptNaam").value.trim();
+  if(!naam){ document.getElementById("modalError").textContent = "Vul een naam in."; return; }
+  const ingredienten = window._receptIngredienten.filter(i=>i.naam.trim());
+  if(ingredienten.length===0){ document.getElementById("modalError").textContent = "Voeg minstens 1 ingrediënt toe."; return; }
+  ingredienten.forEach(i=>{ if(!i.categorie || i.categorie==="Overig") i.categorie = gokCategorie(i.naam); });
+  if(id){
+    const {error:mErr} = await db.from('boodschap_maaltijden').update({naam}).eq('id', id);
+    if(mErr){ document.getElementById("modalError").textContent = "Opslaan mislukt."; return; }
+    await db.from('boodschap_maaltijd_ingredienten').delete().eq('maaltijd_id', id);
+    const rijen = ingredienten.map((ing,i)=>({maaltijd_id:id, naam:ing.naam, hoeveelheid:ing.hoeveelheid||null, winkel:ing.winkel, categorie:ing.categorie, volgorde:i}));
+    const {data, error} = await db.from('boodschap_maaltijd_ingredienten').insert(rijen).select();
+    if(error){ document.getElementById("modalError").textContent = "Opslaan mislukt."; return; }
+    const m = maaltijdRecepten.find(x=>x.id===id);
+    m.naam = naam;
+    m.ingredienten = data.map(r=>({id:r.id, naam:r.naam, hoeveelheid:r.hoeveelheid, winkel:r.winkel, categorie:r.categorie}));
+  } else {
+    const {data:mData, error:mErr} = await db.from('boodschap_maaltijden').insert({naam, type}).select().single();
+    if(mErr){ document.getElementById("modalError").textContent = "Opslaan mislukt."; return; }
+    const rijen = ingredienten.map((ing,i)=>({maaltijd_id:mData.id, naam:ing.naam, hoeveelheid:ing.hoeveelheid||null, winkel:ing.winkel, categorie:ing.categorie, volgorde:i}));
+    const {data:iData, error:iErr} = await db.from('boodschap_maaltijd_ingredienten').insert(rijen).select();
+    if(iErr){ document.getElementById("modalError").textContent = "Opslaan mislukt."; return; }
+    const nieuw = {id:mData.id, naam, type, ingredienten:iData.map(r=>({id:r.id, naam:r.naam, hoeveelheid:r.hoeveelheid, winkel:r.winkel, categorie:r.categorie}))};
+    maaltijdRecepten.push(nieuw);
+    (type==='maaltijd'?wizardMaaltijdenGeselecteerd:wizardSmoothiesGeselecteerd).add(nieuw.id);
+  }
+  sluitModal();
+  renderWizard();
+};
+window.bewerkRecept = function(id){
+  const m = maaltijdRecepten.find(x=>x.id===id);
+  if(!m) return;
+  toonNieuwReceptModal(m.type, id);
+};
+window.verwijderRecept = async function(id){
+  await db.from('boodschap_maaltijden').delete().eq('id', id);
+  maaltijdRecepten = maaltijdRecepten.filter(m=>m.id!==id);
+  wizardMaaltijdenGeselecteerd.delete(id);
+  wizardSmoothiesGeselecteerd.delete(id);
   renderWizard();
 };
 
@@ -1638,14 +1724,39 @@ window.wizardVerwijderLos = function(i){
   renderWizard();
 };
 
+/* --- Stap 4: voorraad-check — wat heb je al, wat moet echt gekocht --- */
+function renderWizardVoorraadCheck(){
+  const pool = samengevoegdePool();
+  if(pool.length === 0) return `<p style="font-size:13px; color:var(--text-muted);">Nog niks verzameld in de vorige stappen.</p>`;
+  return `
+    <p style="font-size:13px; color:var(--text-muted); margin-top:-4px;">Loop na wat je al in huis hebt. Tik aan wat je al hebt staan — dat hoeft dan niet gekocht.</p>
+    ${pool.map(it=>{
+      const key = it.naam.trim().toLowerCase();
+      const opVoorraad = wizardOpVoorraad.has(key);
+      return `<div class="boodschap-item" style="cursor:pointer; background:${opVoorraad?'var(--surface-2)':'var(--green-bg)'}; opacity:${opVoorraad?'.55':'1'}; border-radius:8px; padding:8px 10px; margin-bottom:6px;" onclick="wizardVoorraadToggle('${key.replace(/'/g,"\\'")}')">
+        <span style="flex:1; ${opVoorraad?'text-decoration:line-through;':''}">${it.naam}${it.hoeveelheid?` <span style="color:var(--text-muted); font-size:12px;">· ${it.hoeveelheid}</span>`:''}${it.bronnen.length?` <span style="color:var(--text-muted); font-size:11px;">(${it.bronnen.join(', ')})</span>`:''}</span>
+        <span style="font-size:12px; color:${opVoorraad?'var(--text-muted)':'var(--green)'}; white-space:nowrap;">${opVoorraad?'op voorraad':'nog kopen'}</span>
+      </div>`;
+    }).join('')}
+  `;
+}
+window.wizardVoorraadToggle = function(key){
+  if(wizardOpVoorraad.has(key)) wizardOpVoorraad.delete(key); else wizardOpVoorraad.add(key);
+  renderWizard();
+};
+
+/* --- Stap 5: overzicht, alleen wat niet op voorraad is --- */
+function teKopenPool(){
+  return samengevoegdePool().filter(it=>!wizardOpVoorraad.has(it.naam.trim().toLowerCase()));
+}
 function renderWizardOverzicht(){
-  const rijen = verzamelAlleWizardItems();
-  if(rijen.length === 0) return `<p style="font-size:13px; color:var(--text-muted);">Nog niks geselecteerd in de vorige stappen.</p>`;
+  const rijen = teKopenPool();
+  if(rijen.length === 0) return `<p style="font-size:13px; color:var(--text-muted);">Niks te kopen — of je hebt nog niks verzameld, of alles staat al op voorraad.</p>`;
   const groepen = {};
   rijen.forEach(r=>{ (groepen[r.winkel] = groepen[r.winkel]||[]).push(r); });
   const overzichtHtml = Object.keys(groepen).sort().map(w=>`
     <p class="section-title" style="text-transform:capitalize;">${w} (${groepen[w].length})</p>
-    <div class="card" style="margin-bottom:12px;">${groepen[w].map(r=>`<div class="boodschap-item"><span style="flex:1;">${r.naam}</span></div>`).join('')}</div>
+    <div class="card" style="margin-bottom:12px;">${groepen[w].map(r=>`<div class="boodschap-item"><span style="flex:1;">${r.naam}${r.hoeveelheid?` <span style="color:var(--text-muted); font-size:12px;">· ${r.hoeveelheid}</span>`:''}</span></div>`).join('')}</div>
   `).join('');
   const jumboCount = (groepen['jumbo']||[]).length;
   const nietJumboCount = rijen.length - jumboCount;
@@ -1660,7 +1771,7 @@ function renderWizardOverzicht(){
   `;
 }
 async function wizardSchrijfNaarLijstjes(filterFn){
-  const rijen = verzamelAlleWizardItems().filter(filterFn);
+  const rijen = teKopenPool().filter(filterFn).map(r=>({naam: r.hoeveelheid ? `${r.naam} (${r.hoeveelheid})` : r.naam, categorie:r.categorie, winkel:r.winkel}));
   if(rijen.length === 0) return;
   const {data, error} = await db.from('boodschappen').insert(rijen).select();
   if(error){ toonDebugFout(error); return; }
@@ -1674,7 +1785,7 @@ async function wizardSchrijfNaarLijstjes(filterFn){
 window.wizardZetOpLijstjes = async function(){ await wizardSchrijfNaarLijstjes(r=>r.winkel!=='jumbo'); };
 window.wizardZetAllesOpLijstjes = async function(){ await wizardSchrijfNaarLijstjes(()=>true); };
 window.wizardToonJumboAfvinklijst = function(){
-  const rijen = verzamelAlleWizardItems().filter(r=>r.winkel==='jumbo');
+  const rijen = teKopenPool().filter(r=>r.winkel==='jumbo');
   const key = 'huisapp-jumbo-afvink-' + new Date().toISOString().slice(0,10);
   let afgevinkt = [];
   try{ afgevinkt = JSON.parse(localStorage.getItem(key) || '[]'); }catch(e){ afgevinkt = []; }
@@ -2120,6 +2231,7 @@ async function init(){
   renderLinks();
   await laadBoodschappen();
   await laadBoodschapProducten();
+  await laadMaaltijdRecepten();
   await laadVakanties();
   agendaNotities = await opslaanGet("huis-agenda-notities", []);
   renderBoodschappenPreview();
