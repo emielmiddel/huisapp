@@ -77,6 +77,16 @@
   .subtab-strip{display:flex; gap:6px; margin-bottom:16px; overflow-x:auto;}
   .subtab-strip .subtab{flex-shrink:0; border:1px solid var(--border); background:var(--surface); color:var(--text-2); font-size:13px; font-weight:500; padding:7px 14px; border-radius:20px;}
   .subtab-strip .subtab.active{background:var(--green-bg); color:var(--green); border-color:var(--green-bg);}
+  .wizard-rail{display:flex; flex-direction:column; gap:3px; flex-shrink:0; width:128px;}
+  .wizard-rail .rail-item{display:flex; align-items:center; gap:8px; padding:6px 8px; border-radius:8px; cursor:pointer; font-size:12px; color:var(--text-muted); line-height:1.25;}
+  .wizard-rail .rail-item.actief{background:var(--green-bg); color:var(--green); font-weight:600;}
+  .wizard-rail .rail-dot{width:20px; height:20px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:11px; font-weight:700; background:var(--surface-2); color:var(--text-muted); flex-shrink:0;}
+  .wizard-rail .rail-item.actief .rail-dot{background:var(--green); color:#fff;}
+  @media (max-width: 560px){
+    #boodschapSubWizard{flex-direction:column;}
+    .wizard-rail{flex-direction:row; width:auto; overflow-x:auto; gap:4px;}
+    .wizard-rail .rail-item{flex-direction:column; gap:2px; padding:4px 6px; font-size:10px; text-align:center; white-space:nowrap;}
+  }
 
   @media(min-width:900px){
     nav.bottomnav{display:none;}
@@ -350,8 +360,9 @@
       <div class="fab-wrap"><button class="fab" style="background:var(--green-bg); color:var(--green);" id="btnNieuwBoodschapTab"><span style="font-weight:800; font-size:15px;">+</span>Toevoegen</button></div>
     </div>
 
-    <div id="boodschapSubWizard" class="hidden">
-      <div id="wizardInhoud"></div>
+    <div id="boodschapSubWizard" class="hidden" style="display:flex; gap:16px; align-items:flex-start;">
+      <div id="wizardStappenRail" class="wizard-rail"></div>
+      <div id="wizardInhoud" style="flex:1; min-width:0;"></div>
     </div>
 
     <div id="boodschapSubCatalogus" class="hidden">
@@ -787,6 +798,7 @@ async function laadBoodschapProducten(){
   boodschapProducten = data.map(r=>({
     id:r.id, naam:r.naam, winkel:r.winkel, categorie:r.categorie,
     standaardHoeveelheid:r.standaard_hoeveelheid, altijdChecken:r.altijd_checken,
+    vasteVoorraad:r.vaste_voorraad,
     voorWie:r.voor_wie, notitie:r.notitie, jumboUrl:r.jumbo_url,
     locatie:r.locatie || gokLocatie(r.naam, r.categorie)
   }));
@@ -1505,7 +1517,7 @@ window.kiesBoodschapSub = function(sub){
   if(sub==="catalogus") renderCatalogus();
 };
 
-const WIZARD_STAP_LABELS = ["Maaltijden","Smoothies","Basis & extra","Voorraad check","Overzicht"];
+const WIZARD_STAP_LABELS = ["Maaltijden","Smoothies","Vaste voorraad","Favorieten","Voorraad check","Overzicht"];
 
 /* --- Persistente wizard-sessie: blijft bewaard tot je 'm afrondt --- */
 async function wizardSessieLaden(){
@@ -1605,8 +1617,9 @@ function renderWizard(){
   let inner = "";
   if(wizardStap===0) inner = renderWizardRecepten('maaltijd');
   else if(wizardStap===1) inner = renderWizardRecepten('smoothie');
-  else if(wizardStap===2) inner = renderWizardVast() + renderWizardOverige() + renderWizardLos();
-  else if(wizardStap===3) inner = renderWizardVoorraadCheck();
+  else if(wizardStap===2) inner = renderWizardVasteVoorraad();
+  else if(wizardStap===3) inner = renderWizardBladeren() + renderWizardLos();
+  else if(wizardStap===4) inner = renderWizardVoorraadCheck();
   else inner = renderWizardOverzicht();
 
   const nav = `
@@ -1620,8 +1633,19 @@ function renderWizard(){
     ${inner}
     ${nav}
   `;
+  renderWizardRail();
   wizardPlanOpslaan();
 }
+function renderWizardRail(){
+  const rail = document.getElementById("wizardStappenRail");
+  if(!rail) return;
+  rail.innerHTML = WIZARD_STAP_LABELS.map((label,i)=>`
+    <div class="rail-item ${i===wizardStap?'actief':''}" onclick="wizardGaNaarStap(${i})">
+      <span class="rail-dot">${i+1}</span><span>${label}</span>
+    </div>
+  `).join('');
+}
+window.wizardGaNaarStap = function(i){ wizardStap = i; renderWizard(); };
 window.wizardVorige = function(){ if(wizardStap>0){ wizardStap--; renderWizard(); } };
 window.wizardVolgende = function(){ if(wizardStap<WIZARD_STAP_LABELS.length-1){ wizardStap++; renderWizard(); } };
 
@@ -1733,26 +1757,21 @@ window.verwijderRecept = async function(id){
   renderWizard();
 };
 
-function renderWizardVast(){
-  const vast = [...boodschapProducten].filter(p=>p.altijdChecken).sort((a,b)=>a.categorie.localeCompare(b.categorie)||a.naam.localeCompare(b.naam));
-  if(vast.length === 0) return `<p style="font-size:13px; color:var(--text-muted); margin-top:-4px;">Nog geen vaste producten.</p><button onclick="toonNieuwProductModal(null, true)">+ Nieuw vast product</button>`;
-  const groepen = {};
-  vast.forEach(p=>{ (groepen[p.categorie] = groepen[p.categorie]||[]).push(p); });
+/* --- Vaste voorraad: basisproducten die elke ronde gecheckt worden, los van wat je kookt --- */
+function renderWizardVasteVoorraad(){
+  const vast = boodschapProducten.filter(p=>p.vasteVoorraad).sort((a,b)=>a.naam.localeCompare(b.naam));
+  if(vast.length === 0) return `<p style="font-size:13px; color:var(--text-muted); margin-top:-4px;">Nog geen vaste-voorraad producten ingesteld. Vink "Vaste voorraad" aan bij een product in de Catalogus (bv. pasta, tomato frito) om 'm hier elke ronde te laten checken.</p>`;
   return `
-    <p style="font-size:13px; color:var(--text-muted); margin-top:-4px;">Tik aan wat je deze keer nodig hebt. Je kunt de hoeveelheid aanpassen.</p>
-    <button onclick="toonNieuwProductModal(null, true)" style="margin-bottom:10px;">+ Nieuw vast product (bv. iets wat je altijd bestelt en nu mist)</button>
-    ${Object.keys(groepen).sort().map(cat=>`
-      <p class="section-title">${cat}</p>
-      ${groepen[cat].map(p=>{
-        const aan = wizardGeselecteerd.has(p.id);
-        const hoeveelheid = aan ? wizardGeselecteerd.get(p.id) : (p.standaardHoeveelheid||"");
-        return `<div class="boodschap-item" style="background:${aan?'var(--green-bg)':'var(--surface-2)'}; border-radius:8px; padding:8px 10px; margin-bottom:6px;">
-          <span onclick="wizardToggle('${p.id}')" style="cursor:pointer; flex:1;">${p.naam}${p.voorWie?` <span style="color:var(--text-muted); font-size:12px;">(${p.voorWie})</span>`:''}</span>
-          ${aan ? `<input type="text" value="${hoeveelheid}" oninput="wizardSetHoeveelheid('${p.id}', this.value)" placeholder="hoeveelheid" style="width:90px; font-size:12px; padding:4px 6px;">` : ''}
-          <span onclick="wizardToggle('${p.id}')" style="cursor:pointer; color:${aan?'var(--green)':'var(--text-muted)'}; font-size:18px;">${aan?'✓':'○'}</span>
-        </div>`;
-      }).join('')}
-    `).join('')}
+    <p style="font-size:13px; color:var(--text-muted); margin-top:-4px;">Je basisvoorraad — dit checken we elke ronde, los van wat je deze keer kookt. Tik aan wat bijna op is.</p>
+    ${vast.map(p=>{
+      const nodig = wizardGeselecteerd.has(p.id);
+      const hoeveelheid = nodig ? wizardGeselecteerd.get(p.id) : (p.standaardHoeveelheid||"");
+      return `<div class="boodschap-item" style="background:${nodig?'var(--green-bg)':'var(--surface-2)'}; border-radius:8px; padding:8px 10px; margin-bottom:6px;">
+        <span onclick="wizardToggle('${p.id}')" style="cursor:pointer; flex:1;">${p.naam}</span>
+        ${nodig ? `<input type="text" value="${hoeveelheid}" oninput="wizardSetHoeveelheid('${p.id}', this.value)" placeholder="hoeveelheid" style="width:90px; font-size:12px; padding:4px 6px;">` : ''}
+        <span onclick="wizardToggle('${p.id}')" style="cursor:pointer; color:${nodig?'var(--green)':'var(--text-muted)'}; font-size:12px; white-space:nowrap;">${nodig?'✓ bijna op':'genoeg op voorraad'}</span>
+      </div>`;
+    }).join('')}
   `;
 }
 window.wizardToggle = function(id){
@@ -1762,30 +1781,32 @@ window.wizardToggle = function(id){
 };
 window.wizardSetHoeveelheid = function(id, val){ wizardGeselecteerd.set(id, val); };
 
-/* --- Overige producten: doorzoekbare catalogus (niet-"altijd checken") --- */
+/* --- Favorieten doorbladeren: hele catalogus, per categorie, om doorheen te scrollen --- */
 let wizardOverigeZoek = "";
-function renderWizardOverige(){
-  const overig = boodschapProducten.filter(p=>!p.altijdChecken);
-  if(overig.length === 0) return "";
+function renderWizardBladeren(){
+  const items = boodschapProducten.filter(p=>!p.vasteVoorraad).sort((a,b)=>a.categorie.localeCompare(b.categorie)||a.naam.localeCompare(b.naam));
+  if(items.length === 0) return `<p style="font-size:13px; color:var(--text-muted); margin-top:-4px;">Nog geen producten in de catalogus.</p><button onclick="toonNieuwProductModal(null, true)">+ Nieuw product</button>`;
   const term = wizardOverigeZoek.trim().toLowerCase();
-  const matches = term ? overig.filter(p=>p.naam.toLowerCase().includes(term)).slice(0,25) : [];
+  const gefilterd = term ? items.filter(p=>p.naam.toLowerCase().includes(term)) : items;
+  const groepen = {};
+  gefilterd.forEach(p=>{ (groepen[p.categorie] = groepen[p.categorie]||[]).push(p); });
   return `
-    <p class="section-title" style="margin-top:14px;">Overige producten</p>
-    <p style="font-size:13px; color:var(--text-muted); margin-top:-4px;">Zoek in je ruimere catalogus (favorieten, eerdere bestellingen) en tik aan om deze ronde toe te voegen.</p>
-    <input type="text" id="wizardOverigeZoekInput" value="${wizardOverigeZoek.replace(/"/g,'&quot;')}" placeholder="bv. pizza, pesto, thee..." oninput="wizardOverigeZoekWijzig(this.value)" style="margin-bottom:8px;">
-    ${term && matches.length === 0 ? `<p style="font-size:13px; color:var(--text-muted);">Niks gevonden voor "${term}".</p>` : ''}
-    ${matches.map(p=>{
-      const aan = wizardGeselecteerd.has(p.id);
-      const hoeveelheid = aan ? wizardGeselecteerd.get(p.id) : (p.standaardHoeveelheid||"");
-      return `<div class="boodschap-item" style="background:${aan?'var(--green-bg)':'var(--surface-2)'}; border-radius:8px; padding:8px 10px; margin-bottom:6px;">
-        <span onclick="wizardToggle('${p.id}')" style="cursor:pointer; flex:1;">${p.naam} <span style="color:var(--text-muted); font-size:12px; text-transform:capitalize;">· ${p.winkel}</span></span>
-        ${aan ? `<input type="text" value="${hoeveelheid}" oninput="wizardSetHoeveelheid('${p.id}', this.value)" placeholder="hoeveelheid" style="width:90px; font-size:12px; padding:4px 6px;">` : ''}
-        <span onclick="wizardToggle('${p.id}')" style="cursor:pointer; color:${aan?'var(--green)':'var(--text-muted)'}; font-size:18px;">${aan?'✓':'○'}</span>
-      </div>`;
-    }).join('')}
-    ${[...wizardGeselecteerd.keys()].filter(id=>{ const p = boodschapProducten.find(x=>x.id===id); return p && !p.altijdChecken; }).length > 0 ? `
-      <p style="font-size:12px; color:var(--text-muted); margin-top:6px;">Al toegevoegd uit overige producten: ${[...wizardGeselecteerd.keys()].map(id=>boodschapProducten.find(x=>x.id===id)).filter(p=>p && !p.altijdChecken).map(p=>p.naam).join(', ')}</p>
-    ` : ''}
+    <p style="font-size:13px; color:var(--text-muted); margin-top:-4px;">Blader per categorie door je favorieten en eerdere bestellingen — kijk even of je niks mist. Tik aan wat je deze keer wilt.</p>
+    <input type="text" id="wizardOverigeZoekInput" value="${wizardOverigeZoek.replace(/"/g,'&quot;')}" placeholder="Optioneel filteren op naam..." oninput="wizardOverigeZoekWijzig(this.value)" style="margin-bottom:10px;">
+    <button onclick="toonNieuwProductModal(null, true)" style="margin-bottom:10px;">+ Nieuw product (mis je iets?)</button>
+    ${term && gefilterd.length === 0 ? `<p style="font-size:13px; color:var(--text-muted);">Niks gevonden voor "${term}".</p>` : ''}
+    ${BOODSCHAP_CATEGORIEEN.filter(c=>groepen[c]).map(cat=>`
+      <p class="section-title">${cat} <span style="color:var(--text-muted); font-weight:400; font-size:12px;">(${groepen[cat].length})</span></p>
+      ${groepen[cat].map(p=>{
+        const aan = wizardGeselecteerd.has(p.id);
+        const hoeveelheid = aan ? wizardGeselecteerd.get(p.id) : (p.standaardHoeveelheid||"");
+        return `<div class="boodschap-item" style="background:${aan?'var(--green-bg)':'var(--surface-2)'}; border-radius:8px; padding:8px 10px; margin-bottom:6px;">
+          <span onclick="wizardToggle('${p.id}')" style="cursor:pointer; flex:1;">${p.naam}${p.altijdChecken?' <span title="Vaste favoriet" style="color:var(--green);">★</span>':''}${p.voorWie?` <span style="color:var(--text-muted); font-size:12px;">(${p.voorWie})</span>`:''}</span>
+          ${aan ? `<input type="text" value="${hoeveelheid}" oninput="wizardSetHoeveelheid('${p.id}', this.value)" placeholder="hoeveelheid" style="width:90px; font-size:12px; padding:4px 6px;">` : ''}
+          <span onclick="wizardToggle('${p.id}')" style="cursor:pointer; color:${aan?'var(--green)':'var(--text-muted)'}; font-size:18px;">${aan?'✓':'○'}</span>
+        </div>`;
+      }).join('')}
+    `).join('')}
   `;
 }
 window.wizardOverigeZoekWijzig = function(val){
@@ -1968,7 +1989,7 @@ function renderCatalogus(){
         <span onclick="toonNieuwProductModal('${cat}')" style="cursor:pointer; color:var(--green); font-size:18px; font-weight:700; padding:2px 8px;">+</span>
       </div>
       ${groepen[cat].map(p=>`<div class="boodschap-item">
-        <span style="flex:1;">${p.naam}${p.altijdChecken?' <span title="Altijd checken" style="color:var(--green);">★</span>':''}${p.voorWie?` <span style="color:var(--text-muted); font-size:12px;">(${p.voorWie})</span>`:''}</span>
+        <span style="flex:1;">${p.naam}${p.altijdChecken?' <span title="Vaste favoriet" style="color:var(--green);">★</span>':''}${p.vasteVoorraad?' <span title="Vaste voorraad" style="color:var(--blue);">📦</span>':''}${p.voorWie?` <span style="color:var(--text-muted); font-size:12px;">(${p.voorWie})</span>`:''}</span>
         ${p.jumboUrl?`<a href="${p.jumboUrl}" target="_blank" rel="noopener" onclick="event.stopPropagation()" style="color:var(--text-muted); padding:2px 4px;" title="Open bij Jumbo">🔗</a>`:''}
         <span style="color:var(--text-muted); font-size:12px; text-transform:capitalize;">${p.winkel}</span>
         <span onclick="bewerkProduct('${p.id}')" style="cursor:pointer; color:var(--text-muted); padding:2px 4px;">✎</span>
@@ -1977,7 +1998,7 @@ function renderCatalogus(){
   `).join('');
 }
 function productModalVelden(p){
-  p = p || {naam:"", winkel:"jumbo", categorie:"Overig", locatie:"Overig", standaardHoeveelheid:"", altijdChecken:false, voorWie:"", notitie:"", jumboUrl:""};
+  p = p || {naam:"", winkel:"jumbo", categorie:"Overig", locatie:"Overig", standaardHoeveelheid:"", altijdChecken:false, vasteVoorraad:false, voorWie:"", notitie:"", jumboUrl:""};
   return `
     <label>Naam</label>
     <input type="text" id="prodNaam" value="${p.naam}" placeholder="bv. Melk">
@@ -1993,7 +2014,8 @@ function productModalVelden(p){
     <input type="text" id="prodVoorWie" value="${p.voorWie||""}" placeholder="bv. Anna">
     <label>Jumbo-link (optioneel)</label>
     <input type="text" id="prodJumboUrl" value="${p.jumboUrl||""}" placeholder="https://www.jumbo.com/producten/...">
-    <label style="display:flex; align-items:center; gap:8px;"><input type="checkbox" id="prodAltijd" ${p.altijdChecken?'checked':''} style="width:auto;"> Altijd checken in de wizard</label>
+    <label style="display:flex; align-items:center; gap:8px;"><input type="checkbox" id="prodAltijd" ${p.altijdChecken?'checked':''} style="width:auto;"> Vaste favoriet (ster bij het doorbladeren)</label>
+    <label style="display:flex; align-items:center; gap:8px;"><input type="checkbox" id="prodVasteVoorraad" ${p.vasteVoorraad?'checked':''} style="width:auto;"> Vaste voorraad (elke wizard-ronde apart checken, bv. pasta, tomato frito)</label>
   `;
 }
 let _productVanuitWizard = false;
@@ -2001,7 +2023,7 @@ window.toonNieuwProductModal = function(defaultCat, vanuitWizard){
   _productVanuitWizard = !!vanuitWizard;
   toonModal(`
     <h3>Nieuw product</h3>
-    ${productModalVelden({naam:"", winkel:"jumbo", categorie:defaultCat||"Overig", locatie:gokLocatie("", defaultCat||"Overig"), standaardHoeveelheid:"", altijdChecken:!!vanuitWizard, voorWie:"", jumboUrl:""})}
+    ${productModalVelden({naam:"", winkel:"jumbo", categorie:defaultCat||"Overig", locatie:gokLocatie("", defaultCat||"Overig"), standaardHoeveelheid:"", altijdChecken:!!vanuitWizard, vasteVoorraad:false, voorWie:"", jumboUrl:""})}
     <div id="modalError" style="color:var(--red); font-size:12px; height:14px;"></div>
     <div class="modal-actions">
       <button onclick="sluitModal()">Annuleren</button>
@@ -2035,16 +2057,17 @@ window.opslaanProduct = async function(id){
     standaard_hoeveelheid: document.getElementById("prodHoeveelheid").value.trim() || null,
     voor_wie: document.getElementById("prodVoorWie").value.trim() || null,
     jumbo_url: document.getElementById("prodJumboUrl").value.trim() || null,
-    altijd_checken: document.getElementById("prodAltijd").checked
+    altijd_checken: document.getElementById("prodAltijd").checked,
+    vaste_voorraad: document.getElementById("prodVasteVoorraad").checked
   };
   if(id){
     const {error} = await db.from('boodschap_producten').update(veld).eq('id', id);
     if(error){ document.getElementById("modalError").textContent = "Opslaan mislukt."; return; }
-    Object.assign(boodschapProducten.find(p=>p.id===id), {naam:veld.naam, winkel:veld.winkel, categorie:veld.categorie, locatie:veld.locatie, standaardHoeveelheid:veld.standaard_hoeveelheid, voorWie:veld.voor_wie, jumboUrl:veld.jumbo_url, altijdChecken:veld.altijd_checken});
+    Object.assign(boodschapProducten.find(p=>p.id===id), {naam:veld.naam, winkel:veld.winkel, categorie:veld.categorie, locatie:veld.locatie, standaardHoeveelheid:veld.standaard_hoeveelheid, voorWie:veld.voor_wie, jumboUrl:veld.jumbo_url, altijdChecken:veld.altijd_checken, vasteVoorraad:veld.vaste_voorraad});
   } else {
     const {data, error} = await db.from('boodschap_producten').insert(veld).select().single();
     if(error){ document.getElementById("modalError").textContent = "Opslaan mislukt."; return; }
-    const nieuw = {id:data.id, naam:veld.naam, winkel:veld.winkel, categorie:veld.categorie, locatie:veld.locatie, standaardHoeveelheid:veld.standaard_hoeveelheid, voorWie:veld.voor_wie, jumboUrl:veld.jumbo_url, altijdChecken:veld.altijd_checken};
+    const nieuw = {id:data.id, naam:veld.naam, winkel:veld.winkel, categorie:veld.categorie, locatie:veld.locatie, standaardHoeveelheid:veld.standaard_hoeveelheid, voorWie:veld.voor_wie, jumboUrl:veld.jumbo_url, altijdChecken:veld.altijd_checken, vasteVoorraad:veld.vaste_voorraad};
     boodschapProducten.push(nieuw);
     if(_productVanuitWizard){
       wizardGeselecteerd.set(nieuw.id, nieuw.standaardHoeveelheid||"");
