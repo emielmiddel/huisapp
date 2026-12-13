@@ -494,6 +494,8 @@ let wizardSmoothiesGeselecteerd = new Set(); // recept-ids (type='smoothie')
 let wizardGeselecteerd = new Map(); // productId -> hoeveelheid (vaste basisproducten)
 let wizardLosseItems = [];
 let wizardOpVoorraad = new Set(); // naam.toLowerCase() van dingen die je al in huis hebt (voorraad-check stap)
+let wizardAantalOverride = new Map(); // naam.toLowerCase() -> aantal (handmatig opgehoogd in de voorraad-check)
+let wizardToonAfgevinkt = false; // voorraad-check: al afgevinkte items ook tonen (voor onbedoeld aangetikt)
 let wizardWinkelOverride = new Map(); // naam.toLowerCase() -> winkel (handmatige transfer, bv lidl -> jumbo)
 let wizardVerwerkt = new Set(); // naam.toLowerCase() van dingen die al op een winkellijstje gezet zijn
 let wizardHerinneringen = []; // [{naam, aantal}] dingen om later zelf te kiezen (magnetronmaaltijden, maaltijdpakketten...)
@@ -1551,6 +1553,7 @@ async function wizardSessieLaden(){
     wizardGeselecteerd = new Map(Object.entries(s.vaste||{}));
     wizardLosseItems = s.losse || [];
     wizardOpVoorraad = new Set(s.opVoorraad||[]);
+    wizardAantalOverride = new Map(Object.entries(s.aantalOverride||{}));
     wizardWinkelOverride = new Map(Object.entries(s.winkelOverride||{}));
     wizardVerwerkt = new Set(s.verwerkt||[]);
     wizardHerinneringen = s.herinneringen || [];
@@ -1569,6 +1572,7 @@ async function wizardSessieOpslaan(){
     vaste: Object.fromEntries(wizardGeselecteerd),
     losse: wizardLosseItems,
     opVoorraad: [...wizardOpVoorraad],
+    aantalOverride: Object.fromEntries(wizardAantalOverride),
     winkelOverride: Object.fromEntries(wizardWinkelOverride),
     verwerkt: [...wizardVerwerkt],
     herinneringen: wizardHerinneringen,
@@ -1674,6 +1678,8 @@ function wizardReset(){
   wizardGeselecteerd = new Map();
   wizardLosseItems = [];
   wizardOpVoorraad = new Set();
+  wizardAantalOverride = new Map();
+  wizardToonAfgevinkt = false;
   wizardWinkelOverride = new Map();
   wizardVerwerkt = new Set();
   wizardHerinneringen = [];
@@ -2034,38 +2040,70 @@ window.wizardVerwijderLos = function(i){
 
 /* --- Stap 4: voorraad-check — gestructureerd per plek in huis --- */
 function renderWizardVoorraadCheck(){
-  const pool = samengevoegdePool().filter(it=>!it.skipVoorraadCheck);
-  if(pool.length === 0) return `<p style="font-size:13px; color:var(--text-muted);">Niks om te checken — je vaste voorraad is hierboven al langsgekomen, en er zijn verder geen andere items verzameld.</p>`;
+  const volledigePool = samengevoegdePool().filter(it=>!it.skipVoorraadCheck);
+  if(volledigePool.length === 0) return `<p style="font-size:13px; color:var(--text-muted);">Niks om te checken — je vaste voorraad is hierboven al langsgekomen, en er zijn verder geen andere items verzameld.</p>`;
+  const openstaand = volledigePool.filter(it=>!wizardOpVoorraad.has(it.naam.trim().toLowerCase()));
+  const afgevinkt = volledigePool.filter(it=>wizardOpVoorraad.has(it.naam.trim().toLowerCase()));
+  const pool = wizardToonAfgevinkt ? volledigePool : openstaand;
   const groepen = {};
   pool.forEach(it=>{ (groepen[it.locatie] = groepen[it.locatie]||[]).push(it); });
+  const itemHtml = it=>{
+    const key = it.naam.trim().toLowerCase();
+    const opVoorraad = wizardOpVoorraad.has(key);
+    const aantal = parseInt(wizardAantalOverride.get(key)) || 1;
+    const weergave = hoeveelheidMetAantal(it, key);
+    return `<div class="boodschap-item" style="background:${opVoorraad?'var(--surface-2)':'var(--green-bg)'}; opacity:${opVoorraad?'.55':'1'}; border-radius:8px; padding:8px 10px; margin-bottom:6px;">
+      <span onclick="wizardVoorraadToggle('${key.replace(/'/g,"\\'")}')" style="cursor:pointer; flex:1; ${opVoorraad?'text-decoration:line-through;':''}">${it.naam}${weergave?` <span style="color:var(--text-muted); font-size:12px;">· ${weergave}</span>`:''}${it.bronnen.length?` <span style="color:var(--text-muted); font-size:11px;">(${it.bronnen.join(', ')})</span>`:''}</span>
+      ${!opVoorraad ? `
+        <span onclick="wizardAantalWijzig('${key.replace(/'/g,"\\'")}', -1)" style="cursor:pointer; padding:2px 8px; font-weight:700; color:var(--text-muted);">−</span>
+        <span style="font-size:12px; min-width:14px; text-align:center;">${aantal}</span>
+        <span onclick="wizardAantalWijzig('${key.replace(/'/g,"\\'")}', 1)" style="cursor:pointer; padding:2px 8px; font-weight:700; color:var(--green);">+</span>
+      ` : ''}
+      <span onclick="wizardVoorraadToggle('${key.replace(/'/g,"\\'")}')" style="cursor:pointer; color:${opVoorraad?'var(--text-muted)':'var(--green)'}; font-size:12px; white-space:nowrap;">${opVoorraad?'↺ terugzetten':'op voorraad'}</span>
+    </div>`;
+  };
   return `
-    <p style="font-size:13px; color:var(--text-muted); margin-top:-4px;">Loop per plek in huis na wat je al hebt staan. Tik aan wat je al hebt — dat hoeft dan niet gekocht. (Je vaste voorraad staat er niet nog eens bij, die heb je al gecheckt.)</p>
+    <p style="font-size:13px; color:var(--text-muted); margin-top:-4px;">Loop per plek in huis na wat je al hebt staan. Tik aan wat je al hebt — die verdwijnt dan uit de lijst, zodat je ziet dat je opschiet. (Je vaste voorraad staat er niet nog eens bij, die heb je al gecheckt.)</p>
+    ${openstaand.length === 0 ? `<p style="font-size:13px; color:var(--green);">Helemaal gehad — niks meer te checken hier. ✓</p>` : ''}
     ${LOCATIES.filter(l=>groepen[l]).map(locatie=>`
-      <p class="section-title">${locatie}</p>
-      ${groepen[locatie].map(it=>{
-        const key = it.naam.trim().toLowerCase();
-        const opVoorraad = wizardOpVoorraad.has(key);
-        return `<div class="boodschap-item" style="cursor:pointer; background:${opVoorraad?'var(--surface-2)':'var(--green-bg)'}; opacity:${opVoorraad?'.55':'1'}; border-radius:8px; padding:8px 10px; margin-bottom:6px;" onclick="wizardVoorraadToggle('${key.replace(/'/g,"\\'")}')">
-          <span style="flex:1; ${opVoorraad?'text-decoration:line-through;':''}">${it.naam}${it.hoeveelheid?` <span style="color:var(--text-muted); font-size:12px;">· ${it.hoeveelheid}</span>`:''}${it.bronnen.length?` <span style="color:var(--text-muted); font-size:11px;">(${it.bronnen.join(', ')})</span>`:''}</span>
-          <span style="font-size:12px; color:${opVoorraad?'var(--text-muted)':'var(--green)'}; white-space:nowrap;">${opVoorraad?'op voorraad':'nog kopen'}</span>
-        </div>`;
-      }).join('')}
+      <p class="section-title">${locatie} <span style="color:var(--text-muted); font-weight:400; font-size:12px;">(${(groepen[locatie]||[]).filter(it=>!wizardOpVoorraad.has(it.naam.trim().toLowerCase())).length} nog te checken)</span></p>
+      ${groepen[locatie].map(itemHtml).join('')}
     `).join('')}
+    ${afgevinkt.length > 0 ? `<button onclick="wizardToonAfgevinktWisselen()" style="font-size:12px; color:var(--text-muted); background:none; margin-top:8px;">${wizardToonAfgevinkt ? 'Verberg' : 'Toon'} wat je al als op voorraad hebt afgevinkt (${afgevinkt.length})</button>` : ''}
   `;
 }
 window.wizardVoorraadToggle = function(key){
   if(wizardOpVoorraad.has(key)) wizardOpVoorraad.delete(key); else wizardOpVoorraad.add(key);
   renderWizard();
 };
+window.wizardToonAfgevinktWisselen = function(){
+  wizardToonAfgevinkt = !wizardToonAfgevinkt;
+  renderWizard();
+};
+window.wizardAantalWijzig = function(key, delta){
+  const huidig = parseInt(wizardAantalOverride.get(key)) || 1;
+  const nieuw = Math.max(1, huidig + delta);
+  if(nieuw === 1) wizardAantalOverride.delete(key); else wizardAantalOverride.set(key, String(nieuw));
+  wizardPlanOpslaan();
+  renderWizard();
+};
 
 /* --- Stap 5: overzicht, alleen wat niet op voorraad is en nog niet verwerkt --- */
+/* Voegt een handmatig opgehoogd aantal (voorraad-check stap) toe aan de weergave-hoeveelheid */
+function hoeveelheidMetAantal(it, key){
+  const aantal = parseInt(wizardAantalOverride.get(key)) || 1;
+  if(aantal <= 1) return it.hoeveelheid;
+  return it.hoeveelheid ? `${aantal}x ${it.hoeveelheid}` : `${aantal}x`;
+}
 function teKopenPool(){
   return samengevoegdePool()
     .filter(it=>!wizardOpVoorraad.has(it.naam.trim().toLowerCase()))
     .filter(it=>!wizardVerwerkt.has(it.naam.trim().toLowerCase()))
     .map(it=>{
       const key = it.naam.trim().toLowerCase();
-      return wizardWinkelOverride.has(key) ? {...it, winkel: wizardWinkelOverride.get(key)} : it;
+      let out = {...it, hoeveelheid: hoeveelheidMetAantal(it, key)};
+      if(wizardWinkelOverride.has(key)) out.winkel = wizardWinkelOverride.get(key);
+      return out;
     });
 }
 window.wizardWinkelOverrideZet = function(key, winkel){ wizardWinkelOverride.set(key, winkel); renderWizard(); };
