@@ -74,6 +74,10 @@
 
   nav.topnav{display:none;}
 
+  .subtab-strip{display:flex; gap:6px; margin-bottom:16px; overflow-x:auto;}
+  .subtab-strip .subtab{flex-shrink:0; border:1px solid var(--border); background:var(--surface); color:var(--text-2); font-size:13px; font-weight:500; padding:7px 14px; border-radius:20px;}
+  .subtab-strip .subtab.active{background:var(--green-bg); color:var(--green); border-color:var(--green-bg);}
+
   @media(min-width:900px){
     nav.bottomnav{display:none;}
     nav.topnav{display:flex; gap:6px; margin-bottom:20px; border-bottom:1px solid var(--border); padding-bottom:12px;}
@@ -206,7 +210,7 @@
     <div id="dashVakantieKaart"></div>
 
     <div class="card">
-      <div class="card-header"><span class="icon-badge" style="background:var(--green-bg); color:var(--green);"><i class="ti ti-shopping-cart"></i></span><p class="section-title">Boodschappen (supermarkt)</p></div>
+      <div class="card-header"><span class="icon-badge" style="background:var(--green-bg); color:var(--green);"><i class="ti ti-shopping-cart"></i></span><p class="section-title">Boodschappen</p></div>
       <div id="dashBoodschappen"></div>
       <div class="fab-wrap"><button class="fab" id="btnNieuwBoodschap" style="background:var(--green-bg); color:var(--green);" aria-label="Boodschap toevoegen"><span style="font-weight:800; font-size:15px;">+</span>Boodschap toevoegen</button></div>
     </div>
@@ -334,9 +338,26 @@
 
   <section id="page-boodschappen" class="page">
     <div class="card-header" style="margin-bottom:16px;"><span class="icon-badge" style="width:38px; height:38px; font-size:19px; background:var(--green-bg); color:var(--green);"><i class="ti ti-shopping-cart"></i></span><h2 style="font-size:19px; font-weight:500; margin:0;">Boodschappen</h2></div>
-    <div id="winkelStrip" style="display:flex; gap:8px; overflow-x:auto; padding-bottom:8px; margin-bottom:8px;"></div>
-    <div id="boodschappenTabLijst"></div>
-    <div class="fab-wrap"><button class="fab" style="background:var(--green-bg); color:var(--green);" id="btnNieuwBoodschapTab"><span style="font-weight:800; font-size:15px;">+</span>Toevoegen</button></div>
+    <div class="subtab-strip" id="boodschapSubStrip">
+      <button class="subtab active" data-sub="lijst" onclick="kiesBoodschapSub('lijst')">Lijst</button>
+      <button class="subtab" data-sub="wizard" onclick="kiesBoodschapSub('wizard')">Wizard</button>
+      <button class="subtab" data-sub="catalogus" onclick="kiesBoodschapSub('catalogus')">Catalogus</button>
+    </div>
+
+    <div id="boodschapSubLijst">
+      <div id="winkelStrip" style="display:flex; gap:8px; overflow-x:auto; padding-bottom:8px; margin-bottom:8px;"></div>
+      <div id="boodschappenTabLijst"></div>
+      <div class="fab-wrap"><button class="fab" style="background:var(--green-bg); color:var(--green);" id="btnNieuwBoodschapTab"><span style="font-weight:800; font-size:15px;">+</span>Toevoegen</button></div>
+    </div>
+
+    <div id="boodschapSubWizard" class="hidden">
+      <div id="wizardInhoud"></div>
+    </div>
+
+    <div id="boodschapSubCatalogus" class="hidden">
+      <div id="catalogusLijst"></div>
+      <div class="fab-wrap"><button class="fab" style="background:var(--green-bg); color:var(--green);" id="btnNieuwProduct"><span style="font-weight:800; font-size:15px;">+</span>Nieuw product</button></div>
+    </div>
   </section>
 
   <section id="page-lijstjes" class="page">
@@ -450,6 +471,9 @@ let taken = [];
 let links = [];
 let boodschappen = [];
 let agendaNotities = [];
+let boodschapProducten = [];
+let wizardGeselecteerd = new Set();
+let wizardLosseItems = [];
 
 async function laadCategorieen(){
   const {data, error} = await db.from('categorieen').select('*').eq('context','onderhoud');
@@ -687,7 +711,7 @@ async function laadTaken(){
   }));
 }
 
-const BOODSCHAP_CATEGORIEEN = ["Groente en fruit","Zuivel","Brood","Vlees","Conserven","Diepvries","Overig"];
+const BOODSCHAP_CATEGORIEEN = ["Groente en fruit","Zuivel","Brood","Vlees","Conserven","Diepvries","Ontbijt en broodbeleg","Snoep, chips en koek","Drinken","Huishouden","Overig"];
 const BOODSCHAP_TREFWOORDEN = {
   "Brood": ["brood","stokbrood","croissant","bolletjes","beschuit","krentenbol","baguette"],
   "Zuivel": ["melk","yoghurt","kaas","boter","room","kwark","vla","ei","eieren","karnemelk"],
@@ -703,7 +727,8 @@ function gokCategorie(naam){
   }
   return "Overig";
 }
-const WINKELS = ["supermarkt","bouwmarkt","drogist","overig"];
+const WINKELS = ["lidl","jumbo","ah","bouwmarkt","drogist","overig"];
+const GROCERY_WINKELS = ["lidl","jumbo","ah","supermarkt"];
 
 async function laadBoodschappen(){
   const {data, error} = await db.from('boodschappen').select('*');
@@ -730,6 +755,16 @@ async function opslaanBoodschapCategorieVolgorde(){
   const rijen = BOODSCHAP_CATEGORIEEN.map((naam, i)=>({naam, volgorde:i}));
   const {error} = await db.from('boodschap_categorieen').upsert(rijen, {onConflict:'naam'});
   if(error) toonDebugFout(error);
+}
+
+async function laadBoodschapProducten(){
+  const {data, error} = await db.from('boodschap_producten').select('*').order('categorie');
+  if(error){ toonDebugFout(error); return; }
+  boodschapProducten = data.map(r=>({
+    id:r.id, naam:r.naam, winkel:r.winkel, categorie:r.categorie,
+    standaardHoeveelheid:r.standaard_hoeveelheid, altijdChecken:r.altijd_checken,
+    voorWie:r.voor_wie, notitie:r.notitie
+  }));
 }
 
 async function laadLinks(){
@@ -1218,7 +1253,7 @@ function renderAgendaWeek(){
 
 function renderBoodschappenPreview(){
   const el = document.getElementById("dashBoodschappen");
-  const supermarkt = boodschappen.filter(b=>b.winkel === "supermarkt");
+  const supermarkt = boodschappen.filter(b=>GROCERY_WINKELS.includes(b.winkel));
   if(supermarkt.length === 0){ el.innerHTML = `<span style="font-size:13px; color:var(--text-muted);">Lijstje is leeg.</span>`; return; }
   const groepen = {};
   supermarkt.forEach((item)=>{ (groepen[item.categorie] = groepen[item.categorie]||[]).push(item); });
@@ -1248,7 +1283,7 @@ window.verwijderBoodschap = async function(id){
   renderBoodschappenTab();
 };
 
-let huidigeWinkel = "supermarkt";
+let huidigeWinkel = "jumbo";
 function renderWinkelStrip(){
   const alleWinkels = [...new Set([...WINKELS, ...boodschappen.map(b=>b.winkel)])].sort((a,b)=>a.localeCompare(b));
   document.getElementById("winkelStrip").innerHTML = alleWinkels.map(w=>{
@@ -1260,7 +1295,7 @@ window.kiesWinkel = function(w){ huidigeWinkel = w; renderWinkelStrip(); renderB
 function renderBoodschappenTab(){
   const items = boodschappen.filter(b=>b.winkel === huidigeWinkel);
   const el = document.getElementById("boodschappenTabLijst");
-  const volgordeKnop = huidigeWinkel === "supermarkt"
+  const volgordeKnop = GROCERY_WINKELS.includes(huidigeWinkel)
     ? `<div style="display:flex; justify-content:flex-end; margin-bottom:8px;"><button onclick="toonCategorieVolgordeModal()" style="font-size:12px; padding:6px 12px; background:var(--surface-2); border-radius:999px;">↕ Volgorde categorieën</button></div>`
     : "";
   if(items.length === 0){ el.innerHTML = volgordeKnop + `<p style="color:var(--text-muted); font-size:13px;">Lijstje voor ${huidigeWinkel} is leeg.</p>`; return; }
@@ -1269,7 +1304,7 @@ function renderBoodschappenTab(){
       <span style="flex:1;">${i.naam}</span>
       <span onclick="bewerkBoodschap('${i.id}')" style="cursor:pointer; color:var(--text-muted); padding:2px 4px;">✎</span>
     </div>`;
-  if(huidigeWinkel === "supermarkt"){
+  if(GROCERY_WINKELS.includes(huidigeWinkel)){
     const groepen = {};
     items.forEach(i=>{ (groepen[i.categorie] = groepen[i.categorie]||[]).push(i); });
     el.innerHTML = volgordeKnop + BOODSCHAP_CATEGORIEEN.filter(c=>groepen[c]).map(cat=>`
@@ -1292,7 +1327,7 @@ window.bewerkBoodschap = function(id){
     <input type="text" id="nieuweBoodschapNaam" value="${item.naam}" onkeydown="if(event.key==='Enter') opslaanBewerkteBoodschap('${id}')">
     <label>Winkel</label>
     <select id="nieuweBoodschapWinkel">${[...WINKELS].sort((a,b)=>a.localeCompare(b)).map(w=>`<option value="${w}" ${w===item.winkel?'selected':''}>${w}</option>`).join('')}</select>
-    <div id="boodschapCatVeld" class="${item.winkel!=='supermarkt'?'hidden':''}">
+    <div id="boodschapCatVeld" class="${!GROCERY_WINKELS.includes(item.winkel)?'hidden':''}">
       <label>Categorie</label>
       <select id="nieuweBoodschapCat">${[...BOODSCHAP_CATEGORIEEN].map(c=>`<option ${c===item.categorie?'selected':''}>${c}</option>`).join('')}<option value="__nieuw__">+ Nieuwe categorie...</option></select>
       <input type="text" id="nieuweBoodschapCatNaam" class="hidden" placeholder="Naam nieuwe categorie">
@@ -1305,7 +1340,7 @@ window.bewerkBoodschap = function(id){
     </div>
   `);
   document.getElementById("nieuweBoodschapWinkel").addEventListener("change", (e)=>{
-    document.getElementById("boodschapCatVeld").classList.toggle("hidden", e.target.value !== "supermarkt");
+    document.getElementById("boodschapCatVeld").classList.toggle("hidden", !GROCERY_WINKELS.includes(e.target.value));
   });
   document.getElementById("nieuweBoodschapCat").addEventListener("change", (e)=>{
     document.getElementById("nieuweBoodschapCatNaam").classList.toggle("hidden", e.target.value !== "__nieuw__");
@@ -1316,7 +1351,7 @@ window.opslaanBewerkteBoodschap = async function(id){
   const naam = document.getElementById("nieuweBoodschapNaam").value.trim();
   const winkel = document.getElementById("nieuweBoodschapWinkel").value;
   let categorie = "Overig";
-  if(winkel === "supermarkt"){
+  if(GROCERY_WINKELS.includes(winkel)){
     categorie = document.getElementById("nieuweBoodschapCat").value;
     const nieuweCatNaam = document.getElementById("nieuweBoodschapCatNaam").value.trim();
     if(categorie === "__nieuw__"){
@@ -1369,7 +1404,7 @@ document.getElementById("btnNieuwBoodschap").addEventListener("click", ()=>{
     <label>Naam</label>
     <input type="text" id="nieuweBoodschapNaam" placeholder="bv. Melk" onkeydown="if(event.key==='Enter') opslaanNieuweBoodschap()">
     <label>Winkel</label>
-    <select id="nieuweBoodschapWinkel">${[...WINKELS].sort((a,b)=>a.localeCompare(b)).map(w=>`<option value="${w}" ${w==='supermarkt'?'selected':''}>${w}</option>`).join('')}<option value="__nieuw__">+ Nieuw type winkel...</option></select>
+    <select id="nieuweBoodschapWinkel">${[...WINKELS].sort((a,b)=>a.localeCompare(b)).map(w=>`<option value="${w}" ${w===huidigeWinkel?'selected':''}>${w}</option>`).join('')}<option value="__nieuw__">+ Nieuw type winkel...</option></select>
     <input type="text" id="nieuweWinkelNaam" class="hidden" placeholder="Naam nieuw winkeltype">
     <div id="boodschapCatVeld">
       <label>Categorie</label>
@@ -1383,7 +1418,7 @@ document.getElementById("btnNieuwBoodschap").addEventListener("click", ()=>{
     </div>
   `);
   document.getElementById("nieuweBoodschapWinkel").addEventListener("change", (e)=>{
-    document.getElementById("boodschapCatVeld").classList.toggle("hidden", e.target.value !== "supermarkt");
+    document.getElementById("boodschapCatVeld").classList.toggle("hidden", !GROCERY_WINKELS.includes(e.target.value));
     document.getElementById("nieuweWinkelNaam").classList.toggle("hidden", e.target.value !== "__nieuw__");
   });
   document.getElementById("nieuweBoodschapNaam").addEventListener("input", (e)=>{
@@ -1405,7 +1440,7 @@ window.opslaanNieuweBoodschap = async function(){
     if(!WINKELS.includes(winkel)) WINKELS.push(winkel);
   }
   let categorie = "Overig";
-  if(winkel === "supermarkt"){
+  if(GROCERY_WINKELS.includes(winkel)){
     categorie = document.getElementById("nieuweBoodschapCat").value;
     const nieuweCatNaam = document.getElementById("nieuweBoodschapCatNaam").value.trim();
     if(categorie === "__nieuw__"){
@@ -1423,6 +1458,179 @@ window.opslaanNieuweBoodschap = async function(){
   renderBoodschappenTab();
   sluitModal();
 };
+
+/* ===== Boodschappen-wizard ===== */
+window.kiesBoodschapSub = function(sub){
+  ["lijst","wizard","catalogus"].forEach(s=>{
+    document.getElementById("boodschapSub"+s.charAt(0).toUpperCase()+s.slice(1)).classList.toggle("hidden", s!==sub);
+  });
+  document.querySelectorAll("#boodschapSubStrip .subtab").forEach(b=>b.classList.toggle("active", b.dataset.sub===sub));
+  if(sub==="wizard") renderWizard();
+  if(sub==="catalogus") renderCatalogus();
+};
+
+function renderWizard(){
+  const el = document.getElementById("wizardInhoud");
+  if(!el) return;
+  const vast = [...boodschapProducten].filter(p=>p.altijdChecken).sort((a,b)=>a.categorie.localeCompare(b.categorie)||a.naam.localeCompare(b.naam));
+  const groepen = {};
+  vast.forEach(p=>{ (groepen[p.categorie] = groepen[p.categorie]||[]).push(p); });
+  const vasteHtml = Object.keys(groepen).length ? Object.keys(groepen).sort().map(cat=>`
+    <p class="section-title">${cat}</p>
+    ${groepen[cat].map(p=>{
+      const aan = wizardGeselecteerd.has(p.id);
+      return `<div class="boodschap-item" style="cursor:pointer; background:${aan?'var(--green-bg)':'var(--surface-2)'}; border-radius:8px; padding:8px 10px; margin-bottom:6px;" onclick="wizardToggle('${p.id}')">
+        <span style="flex:1;">${p.naam}${p.voorWie?` <span style="color:var(--text-muted); font-size:12px;">(${p.voorWie})</span>`:''}${p.standaardHoeveelheid?` <span style="color:var(--text-muted); font-size:12px;">· ${p.standaardHoeveelheid}</span>`:''}</span>
+        <span style="color:${aan?'var(--green)':'var(--text-muted)'}; font-size:18px;">${aan?'✓':'○'}</span>
+      </div>`;
+    }).join('')}
+  `).join('') : `<p style="font-size:13px; color:var(--text-muted);">Nog geen vaste producten in de catalogus. Voeg ze toe bij "Catalogus".</p>`;
+
+  const losseHtml = wizardLosseItems.map((it,i)=>`
+    <div class="boodschap-item" style="background:var(--surface-2); border-radius:8px; padding:8px 10px; margin-bottom:6px;">
+      <span style="flex:1;">${it.naam}</span>
+      <span style="color:var(--text-muted); font-size:12px; text-transform:capitalize;">${it.winkel}</span>
+      <span onclick="wizardVerwijderLos(${i})" style="cursor:pointer; color:var(--text-muted); padding:2px 6px;">✕</span>
+    </div>
+  `).join('');
+
+  el.innerHTML = `
+    <p class="section-title">Vaste check</p>
+    <p style="font-size:12px; color:var(--text-muted); margin-top:-6px;">Tik aan wat je deze keer nodig hebt.</p>
+    ${vasteHtml}
+    <p class="section-title" style="margin-top:16px;">Extra / losse dingen</p>
+    ${losseHtml}
+    <div style="display:flex; gap:6px; margin-bottom:12px;">
+      <input type="text" id="wizardLosNaam" placeholder="bv. iets van het whiteboard" style="flex:1;" onkeydown="if(event.key==='Enter') wizardVoegLosToe()">
+      <select id="wizardLosWinkel" style="width:auto;">${[...WINKELS].sort((a,b)=>a.localeCompare(b)).map(w=>`<option value="${w}" ${w===huidigeWinkel?'selected':''}>${w}</option>`).join('')}</select>
+      <button onclick="wizardVoegLosToe()">+ Toevoegen</button>
+    </div>
+    <button class="primary" style="width:100%; padding:12px;" onclick="wizardGenereerLijst()">Zet op de winkellijsten (${wizardGeselecteerd.size + wizardLosseItems.length})</button>
+  `;
+}
+window.wizardToggle = function(id){
+  if(wizardGeselecteerd.has(id)) wizardGeselecteerd.delete(id); else wizardGeselecteerd.add(id);
+  renderWizard();
+};
+window.wizardVoegLosToe = function(){
+  const naam = document.getElementById("wizardLosNaam").value.trim();
+  const winkel = document.getElementById("wizardLosWinkel").value;
+  if(!naam) return;
+  wizardLosseItems.push({naam, winkel, categorie: gokCategorie(naam)});
+  renderWizard();
+};
+window.wizardVerwijderLos = function(i){
+  wizardLosseItems.splice(i,1);
+  renderWizard();
+};
+window.wizardGenereerLijst = async function(){
+  const nieuweRijen = [];
+  boodschapProducten.filter(p=>wizardGeselecteerd.has(p.id)).forEach(p=>{
+    nieuweRijen.push({naam:p.naam, categorie:p.categorie, winkel:p.winkel});
+  });
+  wizardLosseItems.forEach(it=>nieuweRijen.push({naam:it.naam, categorie:it.categorie, winkel:it.winkel}));
+  if(nieuweRijen.length === 0) return;
+  const {data, error} = await db.from('boodschappen').insert(nieuweRijen).select();
+  if(error){ toonDebugFout(error); return; }
+  data.forEach(r=>boodschappen.push({id:r.id, naam:r.naam, categorie:r.categorie, winkel:r.winkel}));
+  wizardGeselecteerd = new Set();
+  wizardLosseItems = [];
+  renderBoodschappenPreview();
+  renderWinkelStrip();
+  renderBoodschappenTab();
+  renderWizard();
+  kiesBoodschapSub('lijst');
+};
+
+/* ===== Productencatalogus ===== */
+function renderCatalogus(){
+  const el = document.getElementById("catalogusLijst");
+  if(!el) return;
+  if(boodschapProducten.length === 0){ el.innerHTML = `<p style="font-size:13px; color:var(--text-muted);">Nog geen producten in de catalogus.</p>`; return; }
+  const groepen = {};
+  [...boodschapProducten].sort((a,b)=>a.naam.localeCompare(b.naam)).forEach(p=>{ (groepen[p.categorie] = groepen[p.categorie]||[]).push(p); });
+  el.innerHTML = BOODSCHAP_CATEGORIEEN.filter(c=>groepen[c]).map(cat=>`
+    <div class="card" style="margin-bottom:12px;">
+      <p class="section-title">${cat}</p>
+      ${groepen[cat].map(p=>`<div class="boodschap-item">
+        <span style="flex:1;">${p.naam}${p.altijdChecken?' <span title="Altijd checken" style="color:var(--green);">★</span>':''}${p.voorWie?` <span style="color:var(--text-muted); font-size:12px;">(${p.voorWie})</span>`:''}</span>
+        <span style="color:var(--text-muted); font-size:12px; text-transform:capitalize;">${p.winkel}</span>
+        <span onclick="bewerkProduct('${p.id}')" style="cursor:pointer; color:var(--text-muted); padding:2px 4px;">✎</span>
+      </div>`).join('')}
+    </div>
+  `).join('');
+}
+function productModalVelden(p){
+  p = p || {naam:"", winkel:"jumbo", categorie:"Overig", standaardHoeveelheid:"", altijdChecken:false, voorWie:"", notitie:""};
+  return `
+    <label>Naam</label>
+    <input type="text" id="prodNaam" value="${p.naam}" placeholder="bv. Melk">
+    <label>Winkel</label>
+    <select id="prodWinkel">${["lidl","jumbo","ah","overig"].map(w=>`<option value="${w}" ${w===p.winkel?'selected':''}>${w}</option>`).join('')}</select>
+    <label>Categorie</label>
+    <select id="prodCat">${[...BOODSCHAP_CATEGORIEEN].map(c=>`<option ${c===p.categorie?'selected':''}>${c}</option>`).join('')}</select>
+    <label>Standaard hoeveelheid (optioneel)</label>
+    <input type="text" id="prodHoeveelheid" value="${p.standaardHoeveelheid||""}" placeholder="bv. 3 stuks">
+    <label>Voor wie (optioneel)</label>
+    <input type="text" id="prodVoorWie" value="${p.voorWie||""}" placeholder="bv. Anna">
+    <label style="display:flex; align-items:center; gap:8px;"><input type="checkbox" id="prodAltijd" ${p.altijdChecken?'checked':''} style="width:auto;"> Altijd checken in de wizard</label>
+  `;
+}
+window.toonNieuwProductModal = function(){
+  toonModal(`
+    <h3>Nieuw product</h3>
+    ${productModalVelden()}
+    <div id="modalError" style="color:var(--red); font-size:12px; height:14px;"></div>
+    <div class="modal-actions">
+      <button onclick="sluitModal()">Annuleren</button>
+      <button class="primary" onclick="opslaanProduct()">Toevoegen</button>
+    </div>
+  `);
+  document.getElementById("prodNaam").focus();
+};
+window.bewerkProduct = function(id){
+  const p = boodschapProducten.find(x=>x.id===id);
+  if(!p) return;
+  toonModal(`
+    <h3>Product bewerken</h3>
+    ${productModalVelden(p)}
+    <div id="modalError" style="color:var(--red); font-size:12px; height:14px;"></div>
+    <div class="modal-actions">
+      <button onclick="verwijderProduct('${id}'); sluitModal();" style="color:var(--red);">Verwijderen</button>
+      <button onclick="sluitModal()">Annuleren</button>
+      <button class="primary" onclick="opslaanProduct('${id}')">Opslaan</button>
+    </div>
+  `);
+};
+window.opslaanProduct = async function(id){
+  const naam = document.getElementById("prodNaam").value.trim();
+  if(!naam){ document.getElementById("modalError").textContent = "Vul een naam in."; return; }
+  const veld = {
+    naam,
+    winkel: document.getElementById("prodWinkel").value,
+    categorie: document.getElementById("prodCat").value,
+    standaard_hoeveelheid: document.getElementById("prodHoeveelheid").value.trim() || null,
+    voor_wie: document.getElementById("prodVoorWie").value.trim() || null,
+    altijd_checken: document.getElementById("prodAltijd").checked
+  };
+  if(id){
+    const {error} = await db.from('boodschap_producten').update(veld).eq('id', id);
+    if(error){ document.getElementById("modalError").textContent = "Opslaan mislukt."; return; }
+    Object.assign(boodschapProducten.find(p=>p.id===id), {naam:veld.naam, winkel:veld.winkel, categorie:veld.categorie, standaardHoeveelheid:veld.standaard_hoeveelheid, voorWie:veld.voor_wie, altijdChecken:veld.altijd_checken});
+  } else {
+    const {data, error} = await db.from('boodschap_producten').insert(veld).select().single();
+    if(error){ document.getElementById("modalError").textContent = "Opslaan mislukt."; return; }
+    boodschapProducten.push({id:data.id, naam:veld.naam, winkel:veld.winkel, categorie:veld.categorie, standaardHoeveelheid:veld.standaard_hoeveelheid, voorWie:veld.voor_wie, altijdChecken:veld.altijd_checken});
+  }
+  renderCatalogus();
+  sluitModal();
+};
+window.verwijderProduct = async function(id){
+  await db.from('boodschap_producten').delete().eq('id', id);
+  boodschapProducten = boodschapProducten.filter(p=>p.id!==id);
+  renderCatalogus();
+};
+document.getElementById("btnNieuwProduct").addEventListener("click", ()=> toonNieuwProductModal());
 
 document.getElementById("btnNieuweAgendaItem").addEventListener("click", ()=>{
   toonModal(`
@@ -1748,11 +1956,14 @@ async function init(){
   await laadLinks();
   renderLinks();
   await laadBoodschappen();
+  await laadBoodschapProducten();
   await laadVakanties();
   agendaNotities = await opslaanGet("huis-agenda-notities", []);
   renderBoodschappenPreview();
   renderWinkelStrip();
   renderBoodschappenTab();
+  renderWizard();
+  renderCatalogus();
   renderVakantieDashboardKaart();
   renderOnderhoud(); renderKlussen(); renderDashboard();
   renderAgendaWeek();
