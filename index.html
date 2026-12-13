@@ -496,6 +496,9 @@ let wizardLosseItems = [];
 let wizardOpVoorraad = new Set(); // naam.toLowerCase() van dingen die je al in huis hebt (voorraad-check stap)
 let wizardWinkelOverride = new Map(); // naam.toLowerCase() -> winkel (handmatige transfer, bv lidl -> jumbo)
 let wizardVerwerkt = new Set(); // naam.toLowerCase() van dingen die al op een winkellijstje gezet zijn
+let wizardHerinneringen = []; // [{naam, aantal}] dingen om later zelf te kiezen (magnetronmaaltijden, maaltijdpakketten...)
+let wizardWhiteboardItems = []; // open items uit het lijstje "Whiteboard"
+let wizardWhiteboardGeselecteerd = new Set(); // ids van wizardWhiteboardItems die deze ronde meegaan
 let wizardSessieId = null;
 let wizardSaveTimer = null;
 
@@ -803,6 +806,22 @@ async function laadBoodschapProducten(){
     locatie:r.locatie || gokLocatie(r.naam, r.categorie)
   }));
 }
+
+async function laadWizardWhiteboard(){
+  if(lijstjes.length === 0) await laadLijstjes();
+  const lijst = lijstjes.find(l=>l.naam.trim().toLowerCase() === 'whiteboard');
+  if(!lijst){ wizardWhiteboardItems = []; return; }
+  const {data, error} = await db.from('lijstje_items').select('*').eq('lijstje_id', lijst.id).eq('afgevinkt', false).order('volgorde');
+  if(error){ toonDebugFout(error); return; }
+  wizardWhiteboardItems = data;
+}
+window.wizardMaakWhiteboardLijstje = async function(){
+  const {data, error} = await db.from('lijstjes').insert({naam:'Whiteboard', volgorde: lijstjes.length}).select().single();
+  if(error){ toonDebugFout(error); return; }
+  lijstjes.push(data);
+  wizardWhiteboardItems = [];
+  renderWizard();
+};
 
 async function laadMaaltijdRecepten(){
   const {data:mData, error:mErr} = await db.from('boodschap_maaltijden').select('*');
@@ -1517,7 +1536,7 @@ window.kiesBoodschapSub = function(sub){
   if(sub==="catalogus") renderCatalogus();
 };
 
-const WIZARD_STAP_LABELS = ["Maaltijden","Smoothies","Vaste voorraad","Favorieten","Voorraad check","Overzicht"];
+const WIZARD_STAP_LABELS = ["Maaltijden","Smoothies","Vaste voorraad","Favorieten","Whiteboard","Voorraad check","Overzicht"];
 
 /* --- Persistente wizard-sessie: blijft bewaard tot je 'm afrondt --- */
 async function wizardSessieLaden(){
@@ -1534,6 +1553,8 @@ async function wizardSessieLaden(){
     wizardOpVoorraad = new Set(s.opVoorraad||[]);
     wizardWinkelOverride = new Map(Object.entries(s.winkelOverride||{}));
     wizardVerwerkt = new Set(s.verwerkt||[]);
+    wizardHerinneringen = s.herinneringen || [];
+    wizardWhiteboardGeselecteerd = new Set(s.whiteboardIds||[]);
   }
 }
 function wizardPlanOpslaan(){
@@ -1549,7 +1570,9 @@ async function wizardSessieOpslaan(){
     losse: wizardLosseItems,
     opVoorraad: [...wizardOpVoorraad],
     winkelOverride: Object.fromEntries(wizardWinkelOverride),
-    verwerkt: [...wizardVerwerkt]
+    verwerkt: [...wizardVerwerkt],
+    herinneringen: wizardHerinneringen,
+    whiteboardIds: [...wizardWhiteboardGeselecteerd]
   };
   if(wizardSessieId){
     await db.from('boodschap_wizard_sessie').update({data:payload, bijgewerkt_op:new Date().toISOString()}).eq('id', wizardSessieId);
@@ -1559,6 +1582,10 @@ async function wizardSessieOpslaan(){
   }
 }
 window.wizardAfronden = async function(){
+  if(wizardWhiteboardGeselecteerd.size){
+    await db.from('lijstje_items').update({afgevinkt:true}).in('id', [...wizardWhiteboardGeselecteerd]);
+    wizardWhiteboardItems = wizardWhiteboardItems.filter(i=>!wizardWhiteboardGeselecteerd.has(i.id));
+  }
   if(wizardSessieId){
     await db.from('boodschap_wizard_sessie').update({status:'afgerond'}).eq('id', wizardSessieId);
   }
@@ -1604,13 +1631,19 @@ function verzamelRuwePoolItems(){
     if(status === 'genoeg') return;
     items.push({naam:it.naam, hoeveelheid:it.hoeveelheid, winkel:it.winkel, categorie:it.categorie, locatie:gokLocatie(it.naam, it.categorie), bron:"los", skipVoorraadCheck: status==='nodig'});
   });
+  wizardWhiteboardItems.filter(it=>wizardWhiteboardGeselecteerd.has(it.id)).forEach(it=>{
+    const status = vvStatus[it.tekst.trim().toLowerCase()];
+    if(status === 'genoeg') return;
+    const cat = gokCategorie(it.tekst);
+    items.push({naam:it.tekst, hoeveelheid:"", winkel:huidigeWinkel, categorie:cat, locatie:gokLocatie(it.tekst, cat), bron:"whiteboard", skipVoorraadCheck: status==='nodig'});
+  });
   return items;
 }
 /* naam (lowercase) -> Set van receptnamen waar dit al via binnenkomt, voor "al via..."-hints */
 function wizardPoolBronnenPerNaam(){
   const map = {};
   verzamelRuwePoolItems().forEach(it=>{
-    if(!it.bron || it.bron==="vaste basis" || it.bron==="vaste voorraad" || it.bron==="los") return;
+    if(!it.bron || it.bron==="vaste basis" || it.bron==="vaste voorraad" || it.bron==="los" || it.bron==="whiteboard") return;
     const key = it.naam.trim().toLowerCase();
     (map[key] = map[key] || new Set()).add(it.bron);
   });
@@ -1643,17 +1676,20 @@ function wizardReset(){
   wizardOpVoorraad = new Set();
   wizardWinkelOverride = new Map();
   wizardVerwerkt = new Set();
+  wizardHerinneringen = [];
+  wizardWhiteboardGeselecteerd = new Set();
 }
 
 function renderWizard(){
   const el = document.getElementById("wizardInhoud");
   if(!el) return;
   let inner = "";
-  if(wizardStap===0) inner = renderWizardRecepten('maaltijd');
+  if(wizardStap===0) inner = renderWizardRecepten('maaltijd') + renderWizardHerinneringen();
   else if(wizardStap===1) inner = renderWizardRecepten('smoothie');
   else if(wizardStap===2) inner = renderWizardVasteVoorraad();
   else if(wizardStap===3) inner = renderWizardBladeren() + renderWizardLos();
-  else if(wizardStap===4) inner = renderWizardVoorraadCheck();
+  else if(wizardStap===4) inner = renderWizardWhiteboard();
+  else if(wizardStap===5) inner = renderWizardVoorraadCheck();
   else inner = renderWizardOverzicht();
 
   const nav = `
@@ -1702,6 +1738,48 @@ function renderWizardRecepten(type){
     <button onclick="toonNieuwReceptModal('${type}')" style="margin-top:4px;">+ Nieuwe ${label}</button>
   `;
 }
+
+/* --- Herinneringen: dingen waarvan je nog niet weet wélke, maar wel zeker een aantal wilt (magnetronmaaltijden, maaltijdpakketten...) --- */
+function renderWizardHerinneringen(){
+  const snel = ["Magnetronmaaltijden", "Maaltijdpakketten"].filter(q=>!wizardHerinneringen.some(h=>h.naam===q));
+  return `
+    <p class="section-title" style="margin-top:18px;">Nog te kiezen bij het bestellen</p>
+    <p style="font-size:13px; color:var(--text-muted); margin-top:-4px;">Weet je nu nog niet precies welke, maar wil je er sowieso een paar bestellen? Zet er een aantal bij — je ziet het als herinnering bij het overzicht, zodat je het niet vergeet bij Jumbo te kiezen.</p>
+    ${wizardHerinneringen.map((h,i)=>`
+      <div class="boodschap-item" style="background:var(--surface-2); border-radius:8px; padding:8px 10px; margin-bottom:6px;">
+        <span style="flex:1;">${h.naam}</span>
+        <input type="number" min="1" value="${h.aantal}" oninput="wizardHerinneringAantal(${i}, this.value)" style="width:60px; font-size:12px; padding:4px 6px;">
+        <span onclick="wizardHerinneringVerwijder(${i})" style="cursor:pointer; color:var(--text-muted); padding:2px 6px;">✕</span>
+      </div>
+    `).join('')}
+    <div style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:4px;">
+      ${snel.map(q=>`<button onclick="wizardHerinneringToevoegen('${q}')" style="font-size:12px;">+ ${q}</button>`).join('')}
+      <input type="text" id="wizardHerinneringNaam" placeholder="of eigen herinnering..." style="flex:1 1 140px;" onkeydown="if(event.key==='Enter') wizardHerinneringToevoegenVrij()">
+      <button onclick="wizardHerinneringToevoegenVrij()">+ Toevoegen</button>
+    </div>
+  `;
+}
+window.wizardHerinneringToevoegen = function(naam){
+  if(wizardHerinneringen.some(h=>h.naam===naam)) return;
+  wizardHerinneringen.push({naam, aantal:1});
+  renderWizard();
+};
+window.wizardHerinneringToevoegenVrij = function(){
+  const input = document.getElementById("wizardHerinneringNaam");
+  const naam = input.value.trim();
+  if(!naam) return;
+  wizardHerinneringen.push({naam, aantal:1});
+  renderWizard();
+};
+window.wizardHerinneringAantal = function(i, val){
+  wizardHerinneringen[i].aantal = parseInt(val)||1;
+  wizardPlanOpslaan();
+};
+window.wizardHerinneringVerwijder = function(i){
+  wizardHerinneringen.splice(i,1);
+  renderWizard();
+};
+
 window.wizardReceptToggle = function(type, id){
   const set = type==='maaltijd' ? wizardMaaltijdenGeselecteerd : wizardSmoothiesGeselecteerd;
   if(set.has(id)) set.delete(id); else set.add(id);
@@ -1904,16 +1982,43 @@ function renderWizardLos(){
     </div>
   `).join('');
   return `
-    <p style="font-size:13px; color:var(--text-muted); margin-top:-4px;">Extra of losse dingen, bijvoorbeeld van het whiteboard.</p>
+    <p style="font-size:13px; color:var(--text-muted); margin-top:-4px;">Extra of losse dingen die je niet in je catalogus hoeft te bewaren.</p>
     ${losseHtml}
     <div style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:4px;">
-      <input type="text" id="wizardLosNaam" placeholder="bv. iets van het whiteboard" style="flex:1 1 140px;" onkeydown="if(event.key==='Enter') wizardVoegLosToe()">
+      <input type="text" id="wizardLosNaam" placeholder="bv. iets eenmaligs" style="flex:1 1 140px;" onkeydown="if(event.key==='Enter') wizardVoegLosToe()">
       <input type="text" id="wizardLosHoeveelheid" placeholder="hoeveelheid (optioneel)" style="width:140px;">
       <select id="wizardLosWinkel" style="width:auto;">${[...WINKELS].sort((a,b)=>a.localeCompare(b)).map(w=>`<option value="${w}" ${w===huidigeWinkel?'selected':''}>${w}</option>`).join('')}</select>
       <button onclick="wizardVoegLosToe()">+ Toevoegen</button>
     </div>
   `;
 }
+
+/* --- Whiteboard: open items uit je lijstje "Whiteboard" (Lijstjes-pagina) --- */
+function renderWizardWhiteboard(){
+  const lijst = lijstjes.find(l=>l.naam.trim().toLowerCase() === 'whiteboard');
+  if(!lijst){
+    return `
+      <p style="font-size:13px; color:var(--text-muted); margin-top:-4px;">Je hebt nog geen lijstje genaamd "Whiteboard" — dat is je vaste plek om iets op te schrijven zodra je eraan denkt, net als het whiteboard in de keuken. Maak 'm aan, dan kom je de open items hier elke ronde weer tegen.</p>
+      <button onclick="wizardMaakWhiteboardLijstje()">+ Maak 'Whiteboard'-lijstje aan</button>
+    `;
+  }
+  if(wizardWhiteboardItems.length === 0) return `<p style="font-size:13px; color:var(--text-muted); margin-top:-4px;">Je Whiteboard-lijstje heeft nu geen open items. Schrijf iets op bij Lijstjes zodra je eraan denkt, dan kom je het hier weer tegen.</p>`;
+  return `
+    <p style="font-size:13px; color:var(--text-muted); margin-top:-4px;">Alles wat nog open staat op je Whiteboard-lijstje. Tik aan wat je deze ronde meeneemt — bij het afronden wordt het daar automatisch afgevinkt.</p>
+    ${wizardWhiteboardItems.map(it=>{
+      const aan = wizardWhiteboardGeselecteerd.has(it.id);
+      return `<div class="boodschap-item" style="background:${aan?'var(--green-bg)':'var(--surface-2)'}; border-radius:8px; padding:8px 10px; margin-bottom:6px;">
+        <span onclick="wizardWhiteboardToggle('${it.id}')" style="cursor:pointer; flex:1;">${it.tekst}</span>
+        <span onclick="wizardWhiteboardToggle('${it.id}')" style="cursor:pointer; color:${aan?'var(--green)':'var(--text-muted)'}; font-size:18px;">${aan?'✓':'○'}</span>
+      </div>`;
+    }).join('')}
+  `;
+}
+window.wizardWhiteboardToggle = function(id){
+  if(wizardWhiteboardGeselecteerd.has(id)) wizardWhiteboardGeselecteerd.delete(id);
+  else wizardWhiteboardGeselecteerd.add(id);
+  renderWizard();
+};
 window.wizardVoegLosToe = function(){
   const naam = document.getElementById("wizardLosNaam").value.trim();
   const hoeveelheid = document.getElementById("wizardLosHoeveelheid").value.trim();
@@ -1964,9 +2069,21 @@ function teKopenPool(){
     });
 }
 window.wizardWinkelOverrideZet = function(key, winkel){ wizardWinkelOverride.set(key, winkel); renderWizard(); };
+function renderWizardHerinneringenKaart(){
+  if(wizardHerinneringen.length === 0) return "";
+  return `
+    <div class="card" style="margin-bottom:12px; border:1px dashed var(--border);">
+      <p class="section-title" style="margin-top:0;">Nog zelf te kiezen bij het bestellen</p>
+      ${wizardHerinneringen.map(h=>`<div class="boodschap-item"><span style="flex:1;">${h.naam}${h.aantal>1?` <span style="color:var(--text-muted); font-size:12px;">× ${h.aantal}</span>`:''}</span></div>`).join('')}
+      <a href="https://www.jumbo.com" target="_blank" rel="noopener" style="font-size:12px;">Open Jumbo →</a>
+    </div>
+  `;
+}
 function renderWizardOverzicht(){
   const rijen = teKopenPool();
+  const herinneringenHtml = renderWizardHerinneringenKaart();
   if(rijen.length === 0) return `
+    ${herinneringenHtml}
     <p style="font-size:13px; color:var(--text-muted);">Niks te kopen — of je hebt nog niks verzameld, of alles staat al op voorraad.</p>
     <button onclick="wizardAfronden()" style="font-size:12px; color:var(--text-muted);">Wizard afronden en opnieuw beginnen</button>
   `;
@@ -1987,6 +2104,7 @@ function renderWizardOverzicht(){
   const jumboCount = (groepen['jumbo']||[]).length;
   const nietJumboCount = rijen.length - jumboCount;
   return `
+    ${herinneringenHtml}
     ${overzichtHtml}
     <div style="display:flex; flex-direction:column; gap:8px; margin-top:8px;">
       ${nietJumboCount ? `<button class="primary" onclick="wizardZetOpLijstjes()">Zet winkellijstje klaar (${nietJumboCount}, niet-Jumbo)</button>` : ''}
@@ -2490,6 +2608,7 @@ async function init(){
   await laadBoodschappen();
   await laadBoodschapProducten();
   await laadMaaltijdRecepten();
+  await laadWizardWhiteboard();
   await wizardSessieLaden();
   await laadVakanties();
   agendaNotities = await opslaanGet("huis-agenda-notities", []);
