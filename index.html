@@ -37,6 +37,7 @@
     --blue:#8FC1F5; --blue-bg:#2E415A;
   }
   *{box-sizing:border-box;}
+  html,body{overflow-x:hidden; max-width:100vw;}
   body{margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); transition:background .2s, color .2s;}
   input,select,button{font-family:inherit; font-size:14px;}
   input[type=text],input[type=number],input[type=date],select{width:100%; padding:9px 10px; border-radius:8px; border:1px solid var(--border); background:var(--surface); color:var(--text);}
@@ -64,9 +65,8 @@
   header.topbar h1 i{color:var(--teal); font-size:22px;}
   header.topbar .who{font-size:13px; color:var(--text-2);}
 
-  nav.bottomnav{position:fixed; bottom:0; left:0; right:0; background:var(--surface); border-top:1px solid var(--border); display:flex; justify-content:space-around; padding:6px 4px calc(6px + env(safe-area-inset-bottom)); z-index:10; overflow-x:auto;}
-  nav.bottomnav .navitem{flex-shrink:0; min-width:58px;}
-  nav.bottomnav .navitem{display:flex; flex-direction:column; align-items:center; gap:2px; color:var(--text-muted); background:none; border:none; padding:6px 4px; flex:1; max-width:100px; border-radius:8px;}
+  nav.bottomnav{position:fixed; bottom:0; left:0; right:0; background:var(--surface); border-top:1px solid var(--border); display:flex; justify-content:flex-start; padding:6px 4px calc(6px + env(safe-area-inset-bottom)); z-index:10; overflow-x:auto; -webkit-overflow-scrolling:touch; max-width:100vw;}
+  nav.bottomnav .navitem{display:flex; flex-direction:column; align-items:center; gap:2px; color:var(--text-muted); background:none; border:none; padding:6px 4px; flex:0 0 auto; width:72px; border-radius:8px;}
   nav.bottomnav .navitem i{font-size:20px;}
   nav.bottomnav .navitem span{font-size:10px;}
   nav.bottomnav .navitem.active{color:var(--teal);}
@@ -84,8 +84,8 @@
   .wizard-rail .rail-item.actief .rail-dot{background:var(--green); color:#fff;}
   @media (max-width: 560px){
     #boodschapSubWizard{flex-direction:column;}
-    .wizard-rail{flex-direction:row; width:auto; overflow-x:auto; gap:4px;}
-    .wizard-rail .rail-item{flex-direction:column; gap:2px; padding:4px 6px; font-size:10px; text-align:center; white-space:nowrap;}
+    .wizard-rail{flex-direction:row; width:100%; max-width:100%; overflow-x:auto; -webkit-overflow-scrolling:touch; gap:4px; justify-content:flex-start;}
+    .wizard-rail .rail-item{flex-direction:column; flex-shrink:0; gap:2px; padding:4px 6px; font-size:10px; text-align:center; white-space:nowrap;}
   }
 
   @media(min-width:900px){
@@ -809,10 +809,12 @@ async function laadBoodschapProducten(){
   }));
 }
 
+let wizardWhiteboardLijstjeId = null;
 async function laadWizardWhiteboard(){
   if(lijstjes.length === 0) await laadLijstjes();
   const lijst = lijstjes.find(l=>l.naam.trim().toLowerCase() === 'whiteboard');
-  if(!lijst){ wizardWhiteboardItems = []; return; }
+  if(!lijst){ wizardWhiteboardLijstjeId = null; wizardWhiteboardItems = []; return; }
+  wizardWhiteboardLijstjeId = lijst.id;
   const {data, error} = await db.from('lijstje_items').select('*').eq('lijstje_id', lijst.id).eq('afgevinkt', false).order('volgorde');
   if(error){ toonDebugFout(error); return; }
   wizardWhiteboardItems = data;
@@ -821,8 +823,38 @@ window.wizardMaakWhiteboardLijstje = async function(){
   const {data, error} = await db.from('lijstjes').insert({naam:'Whiteboard', volgorde: lijstjes.length}).select().single();
   if(error){ toonDebugFout(error); return; }
   lijstjes.push(data);
+  if(!huidigLijstjeId) huidigLijstjeId = data.id;
+  wizardWhiteboardLijstjeId = data.id;
   wizardWhiteboardItems = [];
   renderWizard();
+};
+/* Maakt het "Whiteboard"-lijstje vanzelf aan bij het allereerste item, zodat je in de
+   wizard zelf nooit meer apart iets hoeft aan te maken of naar Lijstjes toe hoeft. */
+window.wizardWhiteboardNieuwItem = async function(){
+  const input = document.getElementById("wizardWhiteboardNaam");
+  const tekst = input.value.trim();
+  if(!tekst) return;
+  if(!wizardWhiteboardLijstjeId){
+    const {data, error} = await db.from('lijstjes').insert({naam:'Whiteboard', volgorde: lijstjes.length}).select().single();
+    if(error){ toonDebugFout(error); return; }
+    lijstjes.push(data);
+    if(!huidigLijstjeId) huidigLijstjeId = data.id;
+    wizardWhiteboardLijstjeId = data.id;
+  }
+  const {data, error} = await db.from('lijstje_items').insert({lijstje_id: wizardWhiteboardLijstjeId, tekst, volgorde: wizardWhiteboardItems.length}).select().single();
+  if(error){ toonDebugFout(error); return; }
+  wizardWhiteboardItems.push(data);
+  wizardWhiteboardGeselecteerd.add(data.id);
+  input.value = "";
+  renderWizard();
+};
+/* Helemaal van het whiteboard af (ipv alleen afvinken bij afronden) — voor als je iets
+   per ongeluk of verkeerd hebt opgeschreven. */
+window.wizardWhiteboardVerwijder = async function(id){
+  wizardWhiteboardGeselecteerd.delete(id);
+  wizardWhiteboardItems = wizardWhiteboardItems.filter(i=>i.id!==id);
+  renderWizard();
+  await db.from('lijstje_items').delete().eq('id', id);
 };
 
 async function laadMaaltijdRecepten(){
@@ -1558,6 +1590,7 @@ async function wizardSessieLaden(){
     wizardVerwerkt = new Set(s.verwerkt||[]);
     wizardHerinneringen = s.herinneringen || [];
     wizardWhiteboardGeselecteerd = new Set(s.whiteboardIds||[]);
+    wizardVasteVoorraadGecheckt = new Set(s.vasteVoorraadGecheckt||[]);
   }
 }
 function wizardPlanOpslaan(){
@@ -1576,7 +1609,8 @@ async function wizardSessieOpslaan(){
     winkelOverride: Object.fromEntries(wizardWinkelOverride),
     verwerkt: [...wizardVerwerkt],
     herinneringen: wizardHerinneringen,
-    whiteboardIds: [...wizardWhiteboardGeselecteerd]
+    whiteboardIds: [...wizardWhiteboardGeselecteerd],
+    vasteVoorraadGecheckt: [...wizardVasteVoorraadGecheckt]
   };
   if(wizardSessieId){
     await db.from('boodschap_wizard_sessie').update({data:payload, bijgewerkt_op:new Date().toISOString()}).eq('id', wizardSessieId);
@@ -1643,15 +1677,25 @@ function verzamelRuwePoolItems(){
   });
   return items;
 }
-/* naam (lowercase) -> Set van receptnamen waar dit al via binnenkomt, voor "al via..."-hints */
-function wizardPoolBronnenPerNaam(){
-  const map = {};
+/* Lijst van {naam, bron} voor alles wat via een recept in de pool zit, voor "al via..."-hints.
+   Ingrediëntnamen in recepten zijn vaak korter dan de volle productnaam uit de catalogus
+   (bv. "Avocado" vs "Jumbo Biologische Avocado 650g"), dus matchen we op substring, niet exact. */
+function wizardPoolBronnenInfo(){
+  const lijst = [];
   verzamelRuwePoolItems().forEach(it=>{
     if(!it.bron || it.bron==="vaste basis" || it.bron==="vaste voorraad" || it.bron==="los" || it.bron==="whiteboard") return;
-    const key = it.naam.trim().toLowerCase();
-    (map[key] = map[key] || new Set()).add(it.bron);
+    lijst.push({naam: it.naam.trim().toLowerCase(), bron: it.bron});
   });
-  return map;
+  return lijst;
+}
+function wizardBronnenVoorProduct(productNaam, bronnenInfo){
+  const naam = productNaam.trim().toLowerCase();
+  if(!naam) return null;
+  const bronnen = new Set();
+  bronnenInfo.forEach(it=>{
+    if(it.naam.length >= 3 && (naam.includes(it.naam) || it.naam.includes(naam))) bronnen.add(it.bron);
+  });
+  return bronnen.size ? bronnen : null;
 }
 /* Zelfde ingrediënt uit meerdere bronnen (bv. pasta in 2 maaltijden) wordt 1 regel */
 function samengevoegdePool(){
@@ -1684,6 +1728,10 @@ function wizardReset(){
   wizardVerwerkt = new Set();
   wizardHerinneringen = [];
   wizardWhiteboardGeselecteerd = new Set();
+  wizardOverigeZoek = "";
+  wizardOverigeVoorWie = "";
+  wizardVasteVoorraadGecheckt = new Set();
+  wizardVasteVoorraadToonGecheckt = false;
 }
 
 function renderWizard(){
@@ -1877,30 +1925,40 @@ window.verwijderRecept = async function(id){
 
 /* --- Vaste voorraad: basisproducten die elke ronde gecheckt worden, los van wat je kookt --- */
 let wizardVasteVoorraadZoek = "";
+let wizardVasteVoorraadGecheckt = new Set(); // product-ids die deze ronde al als "genoeg op voorraad" bevestigd zijn (verdwijnen uit de lijst)
+let wizardVasteVoorraadToonGecheckt = false;
 function renderWizardVasteVoorraad(){
-  const vast = boodschapProducten.filter(p=>p.vasteVoorraad).sort((a,b)=>a.categorie.localeCompare(b.categorie)||a.naam.localeCompare(b.naam));
-  const bronnenMap = wizardPoolBronnenPerNaam();
+  const vastAlles = boodschapProducten.filter(p=>p.vasteVoorraad).sort((a,b)=>a.categorie.localeCompare(b.categorie)||a.naam.localeCompare(b.naam));
+  const openstaand = vastAlles.filter(p=>!wizardVasteVoorraadGecheckt.has(p.id));
+  const gechechtLijst = vastAlles.filter(p=>wizardVasteVoorraadGecheckt.has(p.id));
+  const vast = wizardVasteVoorraadToonGecheckt ? vastAlles : openstaand;
+  const bronnenInfo = wizardPoolBronnenInfo();
   const term = wizardVasteVoorraadZoek.trim().toLowerCase();
   const kandidaten = term ? boodschapProducten.filter(p=>!p.vasteVoorraad && p.naam.toLowerCase().includes(term)).slice(0,15) : [];
   const groepen = {};
   vast.forEach(p=>{ (groepen[p.categorie] = groepen[p.categorie]||[]).push(p); });
   const itemHtml = p=>{
     const nodig = wizardGeselecteerd.has(p.id);
+    const gecheckt = wizardVasteVoorraadGecheckt.has(p.id);
     const hoeveelheid = nodig ? wizardGeselecteerd.get(p.id) : (p.standaardHoeveelheid||"");
-    const bronnen = bronnenMap[p.naam.trim().toLowerCase()];
-    return `<div class="boodschap-item" style="background:${nodig?'var(--green-bg)':'var(--surface-2)'}; border-radius:8px; padding:8px 10px; margin-bottom:6px;">
-      <span onclick="wizardToggle('${p.id}')" style="cursor:pointer; flex:1;">${p.naam}${bronnen?` <span style="color:var(--text-muted); font-size:11px;">(al via ${[...bronnen].join(', ')})</span>`:''}</span>
+    const bronnen = wizardBronnenVoorProduct(p.naam, bronnenInfo);
+    return `<div class="boodschap-item" style="background:${nodig?'var(--green-bg)':'var(--surface-2)'}; opacity:${gecheckt?'.55':'1'}; border-radius:8px; padding:8px 10px; margin-bottom:6px;">
+      <span onclick="wizardToggle('${p.id}')" style="cursor:pointer; flex:1; ${gecheckt?'text-decoration:line-through;':''}">${p.naam}${bronnen?` <span style="color:var(--text-muted); font-size:11px;">(al via ${[...bronnen].join(', ')})</span>`:''}</span>
       ${nodig ? `<input type="text" value="${hoeveelheid}" oninput="wizardSetHoeveelheid('${p.id}', this.value)" placeholder="hoeveelheid" style="width:90px; font-size:12px; padding:4px 6px;">` : ''}
-      <span onclick="wizardToggle('${p.id}')" style="cursor:pointer; color:${nodig?'var(--green)':'var(--text-muted)'}; font-size:12px; white-space:nowrap;">${nodig?'✓ bijna op':'genoeg op voorraad'}</span>
+      ${!gecheckt ? `<span onclick="wizardToggle('${p.id}')" style="cursor:pointer; color:${nodig?'var(--green)':'var(--text-muted)'}; font-size:12px; white-space:nowrap;">${nodig?'✓ bijna op':'bijna op?'}</span>` : ''}
+      ${!nodig ? `<span onclick="wizardVasteVoorraadGechechtToggle('${p.id}')" style="cursor:pointer; color:${gecheckt?'var(--text-muted)':'var(--green)'}; font-size:12px; white-space:nowrap;">${gecheckt?'↺ terugzetten':'✓ genoeg'}</span>` : ''}
       <span onclick="wizardVasteVoorraadVerwijder('${p.id}')" title="Niet meer als vaste voorraad checken" style="cursor:pointer; color:var(--text-muted); padding:2px 4px; font-size:14px;">✕</span>
     </div>`;
   };
   return `
-    <p style="font-size:13px; color:var(--text-muted); margin-top:-4px;">Je basisvoorraad — dit checken we elke ronde, los van wat je deze keer kookt. Tik aan wat bijna op is; dat komt dan niet nog eens terug bij de voorraad-check verderop.</p>
-    ${vast.length === 0 ? `<p style="font-size:13px; color:var(--text-muted);">Nog geen vaste-voorraad producten. Zoek hieronder en voeg toe.</p>` : BOODSCHAP_CATEGORIEEN.filter(c=>groepen[c]).map(cat=>`
+    <p style="font-size:13px; color:var(--text-muted); margin-top:-4px;">Je basisvoorraad — dit checken we elke ronde, los van wat je deze keer kookt. Tik op "✓ genoeg" als je genoeg hebt — die verdwijnt dan uit de lijst, zodat je ziet dat je opschiet. Tik op "bijna op?" als je het nodig hebt; dat komt dan niet nog eens terug bij de voorraad-check verderop.</p>
+    ${vastAlles.length === 0 ? `<p style="font-size:13px; color:var(--text-muted);">Nog geen vaste-voorraad producten. Zoek hieronder en voeg toe.</p>` : ''}
+    ${vastAlles.length > 0 && openstaand.length === 0 ? `<p style="font-size:13px; color:var(--green);">Helemaal gehad — niks meer te checken hier. ✓</p>` : ''}
+    ${BOODSCHAP_CATEGORIEEN.filter(c=>groepen[c]).map(cat=>`
       <p class="section-title">${cat}</p>
       ${groepen[cat].map(itemHtml).join('')}
     `).join('')}
+    ${gechechtLijst.length > 0 ? `<button onclick="wizardVasteVoorraadToonGechechtWisselen()" style="font-size:12px; color:var(--text-muted); background:none; margin-top:4px;">${wizardVasteVoorraadToonGecheckt ? 'Verberg' : 'Toon'} wat je al als genoeg hebt afgevinkt (${gechechtLijst.length})</button>` : ''}
     <p class="section-title" style="margin-top:14px;">Product toevoegen aan vaste voorraad</p>
     <input type="text" id="wizardVasteVoorraadZoekInput" value="${wizardVasteVoorraadZoek.replace(/"/g,'&quot;')}" placeholder="Zoek in je catalogus (bv. rijst, bouillon)..." oninput="wizardVasteVoorraadZoekWijzig(this.value)" style="margin-bottom:8px;">
     ${term ? `
@@ -1935,6 +1993,15 @@ window.wizardVasteVoorraadVerwijder = async function(id){
   p.vasteVoorraad = false;
   renderWizard();
 };
+window.wizardVasteVoorraadGechechtToggle = function(id){
+  if(wizardVasteVoorraadGecheckt.has(id)) wizardVasteVoorraadGecheckt.delete(id); else wizardVasteVoorraadGecheckt.add(id);
+  wizardPlanOpslaan();
+  renderWizard();
+};
+window.wizardVasteVoorraadToonGechechtWisselen = function(){
+  wizardVasteVoorraadToonGecheckt = !wizardVasteVoorraadToonGecheckt;
+  renderWizard();
+};
 window.wizardToggle = function(id){
   if(wizardGeselecteerd.has(id)) wizardGeselecteerd.delete(id);
   else { const p = boodschapProducten.find(x=>x.id===id); wizardGeselecteerd.set(id, p ? (p.standaardHoeveelheid||"") : ""); }
@@ -1944,25 +2011,32 @@ window.wizardSetHoeveelheid = function(id, val){ wizardGeselecteerd.set(id, val)
 
 /* --- Favorieten doorbladeren: hele catalogus, per categorie, om doorheen te scrollen --- */
 let wizardOverigeZoek = "";
+let wizardOverigeVoorWie = "";
 function renderWizardBladeren(){
   const items = boodschapProducten.filter(p=>!p.vasteVoorraad).sort((a,b)=>a.categorie.localeCompare(b.categorie)||a.naam.localeCompare(b.naam));
   if(items.length === 0) return `<p style="font-size:13px; color:var(--text-muted); margin-top:-4px;">Nog geen producten in de catalogus.</p><button onclick="toonNieuwProductModal(null, true)">+ Nieuw product</button>`;
+  const voorWieOpties = [...new Set(items.map(p=>p.voorWie).filter(Boolean))].sort();
   const term = wizardOverigeZoek.trim().toLowerCase();
-  const gefilterd = term ? items.filter(p=>p.naam.toLowerCase().includes(term)) : items;
+  let gefilterd = term ? items.filter(p=>p.naam.toLowerCase().includes(term)) : items;
+  if(wizardOverigeVoorWie) gefilterd = gefilterd.filter(p=>p.voorWie === wizardOverigeVoorWie);
   const groepen = {};
   gefilterd.forEach(p=>{ (groepen[p.categorie] = groepen[p.categorie]||[]).push(p); });
-  const bronnenMap = wizardPoolBronnenPerNaam();
+  const bronnenInfo = wizardPoolBronnenInfo();
   return `
     <p style="font-size:13px; color:var(--text-muted); margin-top:-4px;">Blader per categorie door je favorieten en eerdere bestellingen — kijk even of je niks mist. Tik aan wat je deze keer wilt.</p>
     <input type="text" id="wizardOverigeZoekInput" value="${wizardOverigeZoek.replace(/"/g,'&quot;')}" placeholder="Optioneel filteren op naam..." oninput="wizardOverigeZoekWijzig(this.value)" style="margin-bottom:10px;">
+    ${voorWieOpties.length ? `<div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:10px;">
+      <button onclick="wizardOverigeVoorWieWijzig('')" style="font-size:12px; padding:5px 12px; border-radius:999px; border:1px solid var(--border); background:${wizardOverigeVoorWie===''?'var(--green-bg)':'var(--surface)'}; color:${wizardOverigeVoorWie===''?'var(--green)':'var(--text-2)'};">Alle</button>
+      ${voorWieOpties.map(v=>`<button onclick="wizardOverigeVoorWieWijzig('${v.replace(/'/g,"\\'")}')" style="font-size:12px; padding:5px 12px; border-radius:999px; border:1px solid var(--border); background:${wizardOverigeVoorWie===v?'var(--green-bg)':'var(--surface)'}; color:${wizardOverigeVoorWie===v?'var(--green)':'var(--text-2)'};">${v}</button>`).join('')}
+    </div>` : ''}
     <button onclick="toonNieuwProductModal(null, true)" style="margin-bottom:10px;">+ Nieuw product (mis je iets?)</button>
-    ${term && gefilterd.length === 0 ? `<p style="font-size:13px; color:var(--text-muted);">Niks gevonden voor "${term}".</p>` : ''}
+    ${(term||wizardOverigeVoorWie) && gefilterd.length === 0 ? `<p style="font-size:13px; color:var(--text-muted);">Niks gevonden${term?` voor "${term}"`:''}${wizardOverigeVoorWie?` voor ${wizardOverigeVoorWie}`:''}.</p>` : ''}
     ${BOODSCHAP_CATEGORIEEN.filter(c=>groepen[c]).map(cat=>`
       <p class="section-title">${cat} <span style="color:var(--text-muted); font-weight:400; font-size:12px;">(${groepen[cat].length})</span></p>
       ${groepen[cat].map(p=>{
         const aan = wizardGeselecteerd.has(p.id);
         const hoeveelheid = aan ? wizardGeselecteerd.get(p.id) : (p.standaardHoeveelheid||"");
-        const bronnen = bronnenMap[p.naam.trim().toLowerCase()];
+        const bronnen = wizardBronnenVoorProduct(p.naam, bronnenInfo);
         return `<div class="boodschap-item" style="background:${aan?'var(--green-bg)':(bronnen?'var(--blue-bg)':'var(--surface-2)')}; border-radius:8px; padding:8px 10px; margin-bottom:6px;">
           <span onclick="wizardToggle('${p.id}')" style="cursor:pointer; flex:1;">${p.naam}${p.altijdChecken?' <span title="Vaste favoriet" style="color:var(--green);">★</span>':''}${p.voorWie?` <span style="color:var(--text-muted); font-size:12px;">(${p.voorWie})</span>`:''}${bronnen?` <span style="color:var(--blue); font-size:11px;">(al via ${[...bronnen].join(', ')})</span>`:''}</span>
           ${aan ? `<input type="text" value="${hoeveelheid}" oninput="wizardSetHoeveelheid('${p.id}', this.value)" placeholder="hoeveelheid" style="width:90px; font-size:12px; padding:4px 6px;">` : ''}
@@ -1977,6 +2051,10 @@ window.wizardOverigeZoekWijzig = function(val){
   renderWizard();
   const input = document.getElementById("wizardOverigeZoekInput");
   if(input){ input.focus(); input.selectionStart = input.selectionEnd = input.value.length; }
+};
+window.wizardOverigeVoorWieWijzig = function(val){
+  wizardOverigeVoorWie = val;
+  renderWizard();
 };
 
 function renderWizardLos(){
@@ -1999,25 +2077,31 @@ function renderWizardLos(){
   `;
 }
 
-/* --- Whiteboard: open items uit je lijstje "Whiteboard" (Lijstjes-pagina) --- */
+/* --- Whiteboard: eigen plekje binnen de wizard om dingen op te schrijven zodra je eraan denkt.
+   Opslag loopt via dezelfde lijstjes/lijstje_items-tabellen als de Lijstjes-pagina (1 bron van
+   waarheid), maar je hoeft daar als gebruiker nooit iets voor te doen — alles kan hier. --- */
 function renderWizardWhiteboard(){
-  const lijst = lijstjes.find(l=>l.naam.trim().toLowerCase() === 'whiteboard');
-  if(!lijst){
-    return `
-      <p style="font-size:13px; color:var(--text-muted); margin-top:-4px;">Je hebt nog geen lijstje genaamd "Whiteboard" — dat is je vaste plek om iets op te schrijven zodra je eraan denkt, net als het whiteboard in de keuken. Maak 'm aan, dan kom je de open items hier elke ronde weer tegen.</p>
-      <button onclick="wizardMaakWhiteboardLijstje()">+ Maak 'Whiteboard'-lijstje aan</button>
-    `;
-  }
-  if(wizardWhiteboardItems.length === 0) return `<p style="font-size:13px; color:var(--text-muted); margin-top:-4px;">Je Whiteboard-lijstje heeft nu geen open items. Schrijf iets op bij Lijstjes zodra je eraan denkt, dan kom je het hier weer tegen.</p>`;
+  const toevoegInput = `
+    <div style="display:flex; gap:6px; margin-top:10px;">
+      <input type="text" id="wizardWhiteboardNaam" placeholder="Schrijf hier iets op zodra je eraan denkt..." style="flex:1;" onkeydown="if(event.key==='Enter') wizardWhiteboardNieuwItem()">
+      <button onclick="wizardWhiteboardNieuwItem()">+ Toevoegen</button>
+    </div>
+  `;
+  if(wizardWhiteboardItems.length === 0) return `
+    <p style="font-size:13px; color:var(--text-muted); margin-top:-4px;">Je whiteboard is nu leeg. Dit is je vaste plek om iets op te schrijven zodra je eraan denkt — ook tussendoor, buiten deze wizard om — en dan kom je het hier elke ronde weer tegen.</p>
+    ${toevoegInput}
+  `;
   return `
-    <p style="font-size:13px; color:var(--text-muted); margin-top:-4px;">Alles wat nog open staat op je Whiteboard-lijstje. Tik aan wat je deze ronde meeneemt — bij het afronden wordt het daar automatisch afgevinkt.</p>
+    <p style="font-size:13px; color:var(--text-muted); margin-top:-4px;">Alles wat nog op je whiteboard staat. Tik op "meenemen?" bij wat je deze ronde op je lijst wilt — bij het afronden van de wizard wordt dat dan van het whiteboard gehaald. Staat er iets fout of niet meer relevant op? Haal het dan met ✕ weg.</p>
     ${wizardWhiteboardItems.map(it=>{
       const aan = wizardWhiteboardGeselecteerd.has(it.id);
       return `<div class="boodschap-item" style="background:${aan?'var(--green-bg)':'var(--surface-2)'}; border-radius:8px; padding:8px 10px; margin-bottom:6px;">
         <span onclick="wizardWhiteboardToggle('${it.id}')" style="cursor:pointer; flex:1;">${it.tekst}</span>
-        <span onclick="wizardWhiteboardToggle('${it.id}')" style="cursor:pointer; color:${aan?'var(--green)':'var(--text-muted)'}; font-size:18px;">${aan?'✓':'○'}</span>
+        <span onclick="wizardWhiteboardToggle('${it.id}')" style="cursor:pointer; color:${aan?'var(--green)':'var(--text-muted)'}; font-size:12px; white-space:nowrap;">${aan?'✓ meenemen':'meenemen?'}</span>
+        <span onclick="wizardWhiteboardVerwijder('${it.id}')" title="Van whiteboard halen (zonder te bestellen)" style="cursor:pointer; color:var(--text-muted); padding:2px 4px; font-size:14px;">✕</span>
       </div>`;
     }).join('')}
+    ${toevoegInput}
   `;
 }
 window.wizardWhiteboardToggle = function(id){
@@ -2127,18 +2211,26 @@ function renderWizardOverzicht(){
   `;
   const groepen = {};
   rijen.forEach(r=>{ (groepen[r.winkel] = groepen[r.winkel]||[]).push(r); });
-  const overzichtHtml = Object.keys(groepen).sort().map(w=>`
+  const overzichtHtml = Object.keys(groepen).sort().map(w=>{
+    const catGroepen = {};
+    groepen[w].forEach(r=>{ (catGroepen[r.categorie||'Overig'] = catGroepen[r.categorie||'Overig']||[]).push(r); });
+    const catKeys = BOODSCHAP_CATEGORIEEN.filter(c=>catGroepen[c]).concat(Object.keys(catGroepen).filter(c=>!BOODSCHAP_CATEGORIEEN.includes(c)));
+    return `
     <p class="section-title" style="text-transform:capitalize;">${w} (${groepen[w].length})</p>
-    <div class="card" style="margin-bottom:12px;">${groepen[w].map(r=>{
-      const key = r.naam.trim().toLowerCase();
-      return `<div class="boodschap-item">
-        <span style="flex:1;">${r.naam}${r.hoeveelheid?` <span style="color:var(--text-muted); font-size:12px;">· ${r.hoeveelheid}</span>`:''}</span>
-        <select onchange="wizardWinkelOverrideZet('${key.replace(/'/g,"\\'")}', this.value)" style="width:auto; font-size:11px;" title="Naar andere winkel verplaatsen">
-          ${["lidl","jumbo","ah","overig"].map(ww=>`<option value="${ww}" ${ww===r.winkel?'selected':''}>${ww}</option>`).join('')}
-        </select>
-      </div>`;
-    }).join('')}</div>
-  `).join('');
+    <div class="card" style="margin-bottom:12px;">${catKeys.map(cat=>`
+      <p style="font-size:11px; font-weight:600; color:var(--text-muted); text-transform:uppercase; letter-spacing:.02em; margin:10px 0 4px;">${cat}</p>
+      ${catGroepen[cat].map(r=>{
+        const key = r.naam.trim().toLowerCase();
+        return `<div class="boodschap-item">
+          <span style="flex:1;">${r.naam}${r.hoeveelheid?` <span style="color:var(--text-muted); font-size:12px;">· ${r.hoeveelheid}</span>`:''}</span>
+          <select onchange="wizardWinkelOverrideZet('${key.replace(/'/g,"\\'")}', this.value)" style="width:auto; font-size:11px;" title="Naar andere winkel verplaatsen">
+            ${["lidl","jumbo","ah","overig"].map(ww=>`<option value="${ww}" ${ww===r.winkel?'selected':''}>${ww}</option>`).join('')}
+          </select>
+        </div>`;
+      }).join('')}
+    `).join('')}</div>
+  `;
+  }).join('');
   const jumboCount = (groepen['jumbo']||[]).length;
   const nietJumboCount = rijen.length - jumboCount;
   return `
@@ -2567,12 +2659,13 @@ function schakelPagina(page){
       renderSpullen();
     });
   }
-  if(page === "lijstjes" && lijstjes.length === 0){
-    laadLijstjes().then(async ()=>{
+  if(page === "lijstjes"){
+    (async ()=>{
+      if(lijstjes.length === 0){ await laadLijstjes(); }
       renderLijstjesStrip();
       if(huidigLijstjeId){ await laadLijstjeItems(huidigLijstjeId); }
       renderLijstjeInhoud();
-    });
+    })();
   }
 }
 verplaatsAgendaWidget("dashboard");
