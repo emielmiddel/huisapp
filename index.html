@@ -1568,26 +1568,49 @@ window.wizardAfronden = async function(){
 };
 
 /* --- Pool: alles wat je zou willen hebben (nog vóór de voorraad-check) --- */
+/* naam (lowercase) -> 'nodig' (bijna op, dus kopen) of 'genoeg' (op voorraad, dus overslaan),
+   voor elk product dat als vaste voorraad is gemarkeerd. Die producten zijn in stap 3 al
+   gecheckt — dat hoeft in de voorraad-check-stap niet nog een keer. */
+function vasteVoorraadNaamStatus(){
+  const map = {};
+  boodschapProducten.filter(p=>p.vasteVoorraad).forEach(p=>{
+    map[p.naam.trim().toLowerCase()] = wizardGeselecteerd.has(p.id) ? 'nodig' : 'genoeg';
+  });
+  return map;
+}
 function verzamelRuwePoolItems(){
+  const vvStatus = vasteVoorraadNaamStatus();
   const items = [];
   maaltijdRecepten.filter(m=>m.type==='maaltijd' && wizardMaaltijdenGeselecteerd.has(m.id)).forEach(m=>{
-    m.ingredienten.forEach(ing=>items.push({naam:ing.naam, hoeveelheid:ing.hoeveelheid, winkel:ing.winkel, categorie:ing.categorie, locatie:gokLocatie(ing.naam, ing.categorie), bron:m.naam}));
+    m.ingredienten.forEach(ing=>{
+      const status = vvStatus[ing.naam.trim().toLowerCase()];
+      if(status === 'genoeg') return; // al als vaste voorraad gecheckt: genoeg op voorraad
+      items.push({naam:ing.naam, hoeveelheid:ing.hoeveelheid, winkel:ing.winkel, categorie:ing.categorie, locatie:gokLocatie(ing.naam, ing.categorie), bron:m.naam, skipVoorraadCheck: status==='nodig'});
+    });
   });
   maaltijdRecepten.filter(m=>m.type==='smoothie' && wizardSmoothiesGeselecteerd.has(m.id)).forEach(m=>{
-    m.ingredienten.forEach(ing=>items.push({naam:ing.naam, hoeveelheid:ing.hoeveelheid, winkel:ing.winkel, categorie:ing.categorie, locatie:gokLocatie(ing.naam, ing.categorie), bron:m.naam}));
+    m.ingredienten.forEach(ing=>{
+      const status = vvStatus[ing.naam.trim().toLowerCase()];
+      if(status === 'genoeg') return;
+      items.push({naam:ing.naam, hoeveelheid:ing.hoeveelheid, winkel:ing.winkel, categorie:ing.categorie, locatie:gokLocatie(ing.naam, ing.categorie), bron:m.naam, skipVoorraadCheck: status==='nodig'});
+    });
   });
   boodschapProducten.filter(p=>wizardGeselecteerd.has(p.id)).forEach(p=>{
     const hv = (wizardGeselecteerd.get(p.id)||"").trim();
-    items.push({naam:p.naam, hoeveelheid: hv || p.standaardHoeveelheid || "", winkel:p.winkel, categorie:p.categorie, locatie:p.locatie||gokLocatie(p.naam,p.categorie), jumboUrl:p.jumboUrl, bron:"vaste basis"});
+    items.push({naam:p.naam, hoeveelheid: hv || p.standaardHoeveelheid || "", winkel:p.winkel, categorie:p.categorie, locatie:p.locatie||gokLocatie(p.naam,p.categorie), jumboUrl:p.jumboUrl, bron: p.vasteVoorraad ? "vaste voorraad" : "vaste basis", skipVoorraadCheck: !!p.vasteVoorraad});
   });
-  wizardLosseItems.forEach(it=>items.push({naam:it.naam, hoeveelheid:it.hoeveelheid, winkel:it.winkel, categorie:it.categorie, locatie:gokLocatie(it.naam, it.categorie), bron:"los"}));
+  wizardLosseItems.forEach(it=>{
+    const status = vvStatus[it.naam.trim().toLowerCase()];
+    if(status === 'genoeg') return;
+    items.push({naam:it.naam, hoeveelheid:it.hoeveelheid, winkel:it.winkel, categorie:it.categorie, locatie:gokLocatie(it.naam, it.categorie), bron:"los", skipVoorraadCheck: status==='nodig'});
+  });
   return items;
 }
 /* naam (lowercase) -> Set van receptnamen waar dit al via binnenkomt, voor "al via..."-hints */
 function wizardPoolBronnenPerNaam(){
   const map = {};
   verzamelRuwePoolItems().forEach(it=>{
-    if(!it.bron || it.bron==="vaste basis" || it.bron==="los") return;
+    if(!it.bron || it.bron==="vaste basis" || it.bron==="vaste voorraad" || it.bron==="los") return;
     const key = it.naam.trim().toLowerCase();
     (map[key] = map[key] || new Set()).add(it.bron);
   });
@@ -1604,8 +1627,9 @@ function samengevoegdePool(){
       else if(it.hoeveelheid && !b.hoeveelheid) b.hoeveelheid = it.hoeveelheid;
       if(it.jumboUrl && !b.jumboUrl) b.jumboUrl = it.jumboUrl;
       if(it.bron && !b.bronnen.includes(it.bron)) b.bronnen.push(it.bron);
+      if(it.skipVoorraadCheck) b.skipVoorraadCheck = true;
     } else {
-      map.set(key, {naam:it.naam, hoeveelheid:it.hoeveelheid||"", winkel:it.winkel, categorie:it.categorie, locatie:it.locatie||"Overig", jumboUrl:it.jumboUrl||null, bronnen: it.bron?[it.bron]:[]});
+      map.set(key, {naam:it.naam, hoeveelheid:it.hoeveelheid||"", winkel:it.winkel, categorie:it.categorie, locatie:it.locatie||"Overig", jumboUrl:it.jumboUrl||null, bronnen: it.bron?[it.bron]:[], skipVoorraadCheck: !!it.skipVoorraadCheck});
     }
   });
   return [...map.values()];
@@ -1770,23 +1794,29 @@ window.verwijderRecept = async function(id){
 /* --- Vaste voorraad: basisproducten die elke ronde gecheckt worden, los van wat je kookt --- */
 let wizardVasteVoorraadZoek = "";
 function renderWizardVasteVoorraad(){
-  const vast = boodschapProducten.filter(p=>p.vasteVoorraad).sort((a,b)=>a.naam.localeCompare(b.naam));
+  const vast = boodschapProducten.filter(p=>p.vasteVoorraad).sort((a,b)=>a.categorie.localeCompare(b.categorie)||a.naam.localeCompare(b.naam));
   const bronnenMap = wizardPoolBronnenPerNaam();
   const term = wizardVasteVoorraadZoek.trim().toLowerCase();
   const kandidaten = term ? boodschapProducten.filter(p=>!p.vasteVoorraad && p.naam.toLowerCase().includes(term)).slice(0,15) : [];
+  const groepen = {};
+  vast.forEach(p=>{ (groepen[p.categorie] = groepen[p.categorie]||[]).push(p); });
+  const itemHtml = p=>{
+    const nodig = wizardGeselecteerd.has(p.id);
+    const hoeveelheid = nodig ? wizardGeselecteerd.get(p.id) : (p.standaardHoeveelheid||"");
+    const bronnen = bronnenMap[p.naam.trim().toLowerCase()];
+    return `<div class="boodschap-item" style="background:${nodig?'var(--green-bg)':'var(--surface-2)'}; border-radius:8px; padding:8px 10px; margin-bottom:6px;">
+      <span onclick="wizardToggle('${p.id}')" style="cursor:pointer; flex:1;">${p.naam}${bronnen?` <span style="color:var(--text-muted); font-size:11px;">(al via ${[...bronnen].join(', ')})</span>`:''}</span>
+      ${nodig ? `<input type="text" value="${hoeveelheid}" oninput="wizardSetHoeveelheid('${p.id}', this.value)" placeholder="hoeveelheid" style="width:90px; font-size:12px; padding:4px 6px;">` : ''}
+      <span onclick="wizardToggle('${p.id}')" style="cursor:pointer; color:${nodig?'var(--green)':'var(--text-muted)'}; font-size:12px; white-space:nowrap;">${nodig?'✓ bijna op':'genoeg op voorraad'}</span>
+      <span onclick="wizardVasteVoorraadVerwijder('${p.id}')" title="Niet meer als vaste voorraad checken" style="cursor:pointer; color:var(--text-muted); padding:2px 4px; font-size:14px;">✕</span>
+    </div>`;
+  };
   return `
-    <p style="font-size:13px; color:var(--text-muted); margin-top:-4px;">Je basisvoorraad — dit checken we elke ronde, los van wat je deze keer kookt. Tik aan wat bijna op is.</p>
-    ${vast.length === 0 ? `<p style="font-size:13px; color:var(--text-muted);">Nog geen vaste-voorraad producten. Zoek hieronder en voeg toe.</p>` : vast.map(p=>{
-      const nodig = wizardGeselecteerd.has(p.id);
-      const hoeveelheid = nodig ? wizardGeselecteerd.get(p.id) : (p.standaardHoeveelheid||"");
-      const bronnen = bronnenMap[p.naam.trim().toLowerCase()];
-      return `<div class="boodschap-item" style="background:${nodig?'var(--green-bg)':'var(--surface-2)'}; border-radius:8px; padding:8px 10px; margin-bottom:6px;">
-        <span onclick="wizardToggle('${p.id}')" style="cursor:pointer; flex:1;">${p.naam}${bronnen?` <span style="color:var(--text-muted); font-size:11px;">(al via ${[...bronnen].join(', ')})</span>`:''}</span>
-        ${nodig ? `<input type="text" value="${hoeveelheid}" oninput="wizardSetHoeveelheid('${p.id}', this.value)" placeholder="hoeveelheid" style="width:90px; font-size:12px; padding:4px 6px;">` : ''}
-        <span onclick="wizardToggle('${p.id}')" style="cursor:pointer; color:${nodig?'var(--green)':'var(--text-muted)'}; font-size:12px; white-space:nowrap;">${nodig?'✓ bijna op':'genoeg op voorraad'}</span>
-        <span onclick="wizardVasteVoorraadVerwijder('${p.id}')" title="Niet meer als vaste voorraad checken" style="cursor:pointer; color:var(--text-muted); padding:2px 4px; font-size:14px;">✕</span>
-      </div>`;
-    }).join('')}
+    <p style="font-size:13px; color:var(--text-muted); margin-top:-4px;">Je basisvoorraad — dit checken we elke ronde, los van wat je deze keer kookt. Tik aan wat bijna op is; dat komt dan niet nog eens terug bij de voorraad-check verderop.</p>
+    ${vast.length === 0 ? `<p style="font-size:13px; color:var(--text-muted);">Nog geen vaste-voorraad producten. Zoek hieronder en voeg toe.</p>` : BOODSCHAP_CATEGORIEEN.filter(c=>groepen[c]).map(cat=>`
+      <p class="section-title">${cat}</p>
+      ${groepen[cat].map(itemHtml).join('')}
+    `).join('')}
     <p class="section-title" style="margin-top:14px;">Product toevoegen aan vaste voorraad</p>
     <input type="text" id="wizardVasteVoorraadZoekInput" value="${wizardVasteVoorraadZoek.replace(/"/g,'&quot;')}" placeholder="Zoek in je catalogus (bv. rijst, bouillon)..." oninput="wizardVasteVoorraadZoekWijzig(this.value)" style="margin-bottom:8px;">
     ${term ? `
@@ -1899,12 +1929,12 @@ window.wizardVerwijderLos = function(i){
 
 /* --- Stap 4: voorraad-check — gestructureerd per plek in huis --- */
 function renderWizardVoorraadCheck(){
-  const pool = samengevoegdePool();
-  if(pool.length === 0) return `<p style="font-size:13px; color:var(--text-muted);">Nog niks verzameld in de vorige stappen.</p>`;
+  const pool = samengevoegdePool().filter(it=>!it.skipVoorraadCheck);
+  if(pool.length === 0) return `<p style="font-size:13px; color:var(--text-muted);">Niks om te checken — je vaste voorraad is hierboven al langsgekomen, en er zijn verder geen andere items verzameld.</p>`;
   const groepen = {};
   pool.forEach(it=>{ (groepen[it.locatie] = groepen[it.locatie]||[]).push(it); });
   return `
-    <p style="font-size:13px; color:var(--text-muted); margin-top:-4px;">Loop per plek in huis na wat je al hebt staan. Tik aan wat je al hebt — dat hoeft dan niet gekocht.</p>
+    <p style="font-size:13px; color:var(--text-muted); margin-top:-4px;">Loop per plek in huis na wat je al hebt staan. Tik aan wat je al hebt — dat hoeft dan niet gekocht. (Je vaste voorraad staat er niet nog eens bij, die heb je al gecheckt.)</p>
     ${LOCATIES.filter(l=>groepen[l]).map(locatie=>`
       <p class="section-title">${locatie}</p>
       ${groepen[locatie].map(it=>{
