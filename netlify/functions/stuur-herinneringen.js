@@ -1,8 +1,15 @@
 /* Netlify Scheduled Function — draait elk uur ("0 * * * *" in netlify.toml).
    Rekent zelf de actuele Europe/Amsterdam-tijd uit (geen tijdzone-gevoelige
    cron-syntax nodig, dus geen gedoe met de overgang naar/uit zomertijd) en
-   verstuurt op vrijdagochtend 9:00 een "plan je weekend"-pushmelding, en op
-   vrijdagavond 20:00 een herinnering als de planning dan nog niet rond is.
+   verstuurt vier vaste momenten:
+   - vrijdag  9:00  "plan je weekend" (alleen als er nog iets te plannen is)
+   - vrijdag 20:00  herinnering als de planning dan nog niet rond is
+   - zaterdag 20:00 check-in: hoeveel staat er nog open voor dit weekend?
+   - zondag  19:00  check-in: alles afgerond, of nog iets te doen / weekend afsluiten?
+
+   Is ook gewoon als normale HTTP-functie aan te roepen (bv. vanuit de app-knop
+   "Stuur test-pushmelding") met ?test=1 in de URL — dat negeert dag/tijd en de
+   dubbel-verstuur-check en stuurt direct 1 testmelding naar alle abonnementen.
 
    Benodigde Netlify-omgevingsvariabelen (alleen de VAPID-sleutels zijn geheim;
    de Supabase-publishable-key staat net als in de rest van de app gewoon in de code):
@@ -73,12 +80,16 @@ async function verstuurAanAllen(db, payload) {
   }));
 }
 
+function nogOpenDitWeekend(taken) {
+  return (taken || []).filter(t => t.dit_weekend && !t.voltooid);
+}
+
 async function magVersturen(db, sleutel) {
   const { error } = await db.from("verzonden_herinneringen").insert({ sleutel });
   return !error; // insert faalt (unique constraint) als 'ie al verstuurd is
 }
 
-exports.handler = async () => {
+exports.handler = async (event) => {
   const VAPID_PUBLIC_KEY = process.env.VAPID_PUBLIC_KEY;
   const VAPID_PRIVATE_KEY = process.env.VAPID_PRIVATE_KEY;
   const VAPID_SUBJECT = process.env.VAPID_SUBJECT || "mailto:info@example.com";
@@ -91,38 +102,69 @@ exports.handler = async () => {
   webpush.setVapidDetails(VAPID_SUBJECT, VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY);
   const db = createClient(SUPABASE_URL, SUPABASE_KEY);
 
-  const { weekdag, datum, uur } = amsterdamNu();
-  if (weekdag !== "Fri") return { statusCode: 200, body: "Geen vrijdag, niks te doen." };
+  const isTest = !!(event && event.queryStringParameters && event.queryStringParameters.test);
+  if (isTest) {
+    await verstuurAanAllen(db, {
+      titel: "Test-pushmelding ✅",
+      body: "Als je dit ziet werkt de pushmelding-koppeling van de huisapp.",
+      type: "test",
+      tag: "huisapp-test-" + Date.now()
+    });
+    return { statusCode: 200, body: "Testmelding verstuurd." };
+  }
 
-  const isOchtend = uur === 9;
-  const isAvond = uur === 20;
-  if (!isOchtend && !isAvond) return { statusCode: 200, body: "Niet 9:00 of 20:00 Amsterdam-tijd." };
+  const { weekdag, datum, uur } = amsterdamNu();
 
   const { data: taken, error } = await db.from("taken").select("*");
   if (error) { console.error(error); return { statusCode: 500, body: "Kon taken niet laden" }; }
-  const nogTePlannen = (taken || []).filter(heeftWeekendplanningNodig);
 
-  if (isOchtend) {
-    const sleutel = `weekend-ochtend-${datum}`;
+  if (weekdag === "Fri" && (uur === 9 || uur === 20)) {
+    const nogTePlannen = (taken || []).filter(heeftWeekendplanningNodig);
+    const slot = uur === 9 ? "ochtend" : "avond";
+    const sleutel = `weekend-${slot}-${datum}`;
     if (nogTePlannen.length > 0 && await magVersturen(db, sleutel)) {
-      await verstuurAanAllen(db, {
+      await verstuurAanAllen(db, uur === 9 ? {
         titel: "Plan je weekend 🗓️",
         body: `${nogTePlannen.length} ${nogTePlannen.length === 1 ? "taak wacht" : "taken wachten"} op een plek dit weekend. Je hebt tot 20:00 vanavond.`,
-        type: "weekendplanning",
-        tag: "weekend-ochtend"
-      });
-    }
-  } else if (isAvond) {
-    const sleutel = `weekend-avond-${datum}`;
-    if (nogTePlannen.length > 0 && await magVersturen(db, sleutel)) {
-      await verstuurAanAllen(db, {
+        type: "weekendplanning", tag: "weekend-ochtend"
+      } : {
         titel: "Weekendplanning nog niet rond ⏰",
         body: `Nog ${nogTePlannen.length} ${nogTePlannen.length === 1 ? "taak" : "taken"} niet ingepland voor dit weekend.`,
-        type: "weekendplanning",
-        tag: "weekend-avond"
+        type: "weekendplanning", tag: "weekend-avond"
       });
     }
+    return { statusCode: 200, body: "OK" };
   }
 
-  return { statusCode: 200, body: "OK" };
+  if (weekdag === "Sat" && uur === 20) {
+    const sleutel = `weekend-zaterdag-${datum}`;
+    const open = nogOpenDitWeekend(taken);
+    if (await magVersturen(db, sleutel)) {
+      await verstuurAanAllen(db, {
+        titel: "Hoe gaat het weekend? 🛠️",
+        body: open.length > 0
+          ? `Nog ${open.length} ${open.length === 1 ? "taak" : "taken"} te gaan dit weekend. Denk je er nog aan?`
+          : "Niks meer open voor dit weekend — mooi bezig!",
+        type: "weekendplanning", tag: "weekend-zaterdag"
+      });
+    }
+    return { statusCode: 200, body: "OK" };
+  }
+
+  if (weekdag === "Sun" && uur === 19) {
+    const sleutel = `weekend-zondag-${datum}`;
+    const open = nogOpenDitWeekend(taken);
+    if (await magVersturen(db, sleutel)) {
+      await verstuurAanAllen(db, {
+        titel: open.length > 0 ? "Weekend bijna om ⏳" : "Weekend geklaard! 🎉",
+        body: open.length > 0
+          ? `Nog ${open.length} ${open.length === 1 ? "taak" : "taken"} niet afgerond. Nog iets doen, of het weekend afsluiten?`
+          : "Alle weekendtaken zijn afgerond. Wil je het weekend afsluiten?",
+        type: "weekendplanning", tag: "weekend-zondag"
+      });
+    }
+    return { statusCode: 200, body: "OK" };
+  }
+
+  return { statusCode: 200, body: "Geen van de vaste momenten, niks te doen." };
 };

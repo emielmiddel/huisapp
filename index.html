@@ -218,6 +218,9 @@
         <button class="fab" style="background:var(--teal-bg); color:var(--teal);" onclick="toonWeekendplanning()"><i class="ti ti-calendar-event"></i>Plan je weekend</button>
         <button class="fab" style="background:var(--surface-2); color:var(--text-2);" onclick="weekendAfsluiten()"><i class="ti ti-flag-check"></i>Weekend afsluiten</button>
       </div>
+      <div style="text-align:center; margin-top:6px;">
+        <button onclick="stuurTestPush()" style="background:none; border:none; color:var(--text-muted); font-size:12px; text-decoration:underline;">Stuur test-pushmelding</button>
+      </div>
     </div>
 
     <div id="dashVakantieKaart"></div>
@@ -1000,6 +1003,21 @@ const STATUS_STYLE = {
   "uitgesteld": {bg:"var(--blue-bg)", fg:"var(--blue)", label:"Uitgesteld", icon:"ti-hourglass"}
 };
 
+/* Rangorde voor "per locatie, dan op urgentie" sorteren — lager = urgenter/eerder.
+   Dekt zowel Onderhoud- als Klussen-statussen (die twee komen nooit in dezelfde
+   lijst voor, dus 1 gedeelde rangorde is prima). */
+const URGENTIE_RANG = {
+  "te laat": 0, "niet gepland": 1, "uitgesteld": 2, "binnenkort": 3,
+  "gepland": 4, "op schema": 5, "onbekend": 6, "voltooid": 7
+};
+function urgentieRang(taak){
+  const status = berekenStatus(taak).status;
+  return URGENTIE_RANG[status] !== undefined ? URGENTIE_RANG[status] : 9;
+}
+function sorteerOpUrgentieDanNaam(lijst){
+  return [...lijst].sort((a,b)=> urgentieRang(a) - urgentieRang(b) || a.naam.localeCompare(b.naam));
+}
+
 function statusBadge(status){
   const s = STATUS_STYLE[status];
   return `<span class="status-badge" style="background:${s.bg}; color:${s.fg};"><i class="ti ${s.icon}" style="font-size:12px; vertical-align:-1px;"></i> ${s.label}</span>`;
@@ -1082,7 +1100,7 @@ function renderOnderhoud(){
     alles.forEach(t=>{ (perLocatie[t.categorie] = perLocatie[t.categorie]||[]).push(t); });
     html = Object.keys(perLocatie).sort((a,b)=>a.localeCompare(b)).map(cat=>{
       const info = catInfo(cat);
-      const lijst = perLocatie[cat].sort((a,b)=>a.naam.localeCompare(b.naam));
+      const lijst = sorteerOpUrgentieDanNaam(perLocatie[cat]);
       return `
         <div class="card" style="margin-bottom:14px;">
           <div class="card-header"><span class="icon-badge" style="background:${info.bg}; color:${info.fg};"><i class="ti ${info.icon}"></i></span><p class="section-title">${cat}</p><span style="margin-left:auto; font-size:12px; color:var(--text-muted);">${lijst.length}</span></div>
@@ -1144,7 +1162,7 @@ function renderKlussen(){
     klussen.forEach(t=>{ (perLocatie[t.categorie] = perLocatie[t.categorie]||[]).push(t); });
     document.getElementById("klussenLocatieWeergave").innerHTML = Object.keys(perLocatie).sort((a,b)=>a.localeCompare(b)).map(cat=>{
       const info = catInfo(cat);
-      const lijst = perLocatie[cat].sort((a,b)=>a.naam.localeCompare(b.naam));
+      const lijst = sorteerOpUrgentieDanNaam(perLocatie[cat]);
       return `
         <div class="card" style="margin-bottom:14px;">
           <div class="card-header"><span class="icon-badge" style="background:${info.bg}; color:${info.fg};"><i class="ti ${info.icon}"></i></span><p class="section-title">${cat}</p><span style="margin-left:auto; font-size:12px; color:var(--text-muted);">${lijst.length}</span></div>
@@ -2604,63 +2622,34 @@ function kandidatenVoorWeekendplanning(){
     return status === "te laat" || status === "binnenkort";
   }).sort((a,b)=>a.naam.localeCompare(b.naam));
 }
+/* Herbruikt dezelfde taak-rij als Onderhoud/Klussen (zelfde ster, zelfde ⋮-menu
+   met "volgende week"/"specifieke dag"/"uitstellen") — dit is dus geen aparte
+   plek met eigen knoppen, alleen een gefilterd lijstje van diezelfde rijen. */
 function renderWeekendplanning(){
-  const lijst = kandidatenVoorWeekendplanning();
+  const lijst = sorteerOpUrgentieDanNaam(kandidatenVoorWeekendplanning());
   if(lijst.length === 0) return `<p style="font-size:13px; color:var(--text-muted);">Niks te plannen — alles staat al ergens, of is nog niet aan de beurt. 🎉</p>`;
-  return lijst.map(t=>{
-    const info = catInfo(t.categorie);
-    return `
-    <div style="margin-bottom:14px; padding-bottom:14px; border-bottom:1px solid var(--border);">
-      <div class="taak-item" style="border:none; padding:0 0 8px;">
-        <span class="cat-icon" style="background:${info.bg}; color:${info.fg};"><i class="ti ${info.icon}"></i></span>
-        <div class="info"><div class="naam">${t.naam}</div><div class="meta">${t.categorie}</div></div>
-      </div>
-      <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
-        <button onclick="weekendplanKies('${t.id}','weekend')" style="font-size:12px;">Dit weekend</button>
-        <button onclick="weekendplanKies('${t.id}','volgende_week')" style="font-size:12px;">Volgende week</button>
-        <input type="date" id="weekendplanDatum-${t.id}" style="width:auto; font-size:12px; padding:5px 6px;">
-        <button onclick="weekendplanSpecifiek('${t.id}')" style="font-size:12px;">Specifieke dag</button>
-        <button onclick="weekendplanSla('${t.id}')" style="font-size:12px; color:var(--text-muted); background:none;">Later beslissen</button>
-      </div>
-    </div>`;
-  }).join('');
+  return `<div class="sleeplijst-uit">${lijst.map(t=>`
+    <div>
+      ${renderTaakRij(t)}
+      <div style="padding:2px 0 10px 44px;"><button onclick="weekendplanSla('${t.id}')" style="font-size:12px; color:var(--text-muted); background:none;">Later beslissen (deze sessie)</button></div>
+    </div>
+  `).join('')}</div>`;
 }
 function vulWeekendplanModal(){
   const el = document.getElementById("weekendplanLijst");
   if(el) el.innerHTML = renderWeekendplanning();
 }
+function verversWeekendplanModalAlsOpen(){
+  if(document.getElementById("weekendplanLijst")) vulWeekendplanModal();
+}
 window.toonWeekendplanning = function(){
   weekendplanOvergeslagen = new Set();
   toonModal(`
     <h3>Plan je weekend</h3>
-    <p style="font-size:13px; color:var(--text-muted); margin-top:-6px;">Loop deze taken door en kies: dit weekend, volgende week, of een specifieke dag.</p>
+    <p style="font-size:13px; color:var(--text-muted); margin-top:-6px;">Taken die nog een keuze nodig hebben. Gebruik het sterretje of het ⋮-menu per taak — net als in Onderhoud/Klussen.</p>
     <div id="weekendplanLijst"></div>
     <div class="modal-actions"><button class="primary" onclick="sluitModal()">Klaar</button></div>
   `);
-  vulWeekendplanModal();
-};
-window.weekendplanKies = async function(taakId, soort){
-  const taak = taken.find(t=>t.id===taakId);
-  if(!taak) return;
-  if(soort === 'weekend'){ taak.ditWeekend = true; taak.volgendeWeek = false; }
-  else { taak.volgendeWeek = true; taak.ditWeekend = false; }
-  const {error} = await db.from('taken').update({dit_weekend: taak.ditWeekend, volgende_week: taak.volgendeWeek}).eq('id', taakId);
-  if(error){ toonDebugFout(error); return; }
-  renderOnderhoud(); renderKlussen(); renderDashboard();
-  vulWeekendplanModal();
-};
-window.weekendplanSpecifiek = async function(taakId){
-  const input = document.getElementById("weekendplanDatum-"+taakId);
-  const datum = input ? input.value : "";
-  if(!datum) return;
-  const taak = taken.find(t=>t.id===taakId);
-  if(!taak) return;
-  taak.geplandOp = datum;
-  taak.ditWeekend = false;
-  taak.volgendeWeek = false;
-  const {error} = await db.from('taken').update({gepland_op: datum, dit_weekend:false, volgende_week:false}).eq('id', taakId);
-  if(error){ toonDebugFout(error); return; }
-  renderOnderhoud(); renderKlussen(); renderDashboard();
   vulWeekendplanModal();
 };
 window.weekendplanSla = function(taakId){
@@ -2676,6 +2665,7 @@ window.wisselWeekend = async function(taakId){
   const {error} = await db.from('taken').update({dit_weekend: taak.ditWeekend, volgende_week: taak.volgendeWeek}).eq('id', taakId);
   if(error){ toonDebugFout(error); return; }
   renderOnderhoud(); renderKlussen();
+  verversWeekendplanModalAlsOpen();
 };
 window.wisselVolgendeWeek = async function(taakId){
   const taak = taken.find(t=>t.id===taakId);
@@ -2685,6 +2675,7 @@ window.wisselVolgendeWeek = async function(taakId){
   const {error} = await db.from('taken').update({volgende_week: taak.volgendeWeek, dit_weekend: taak.ditWeekend}).eq('id', taakId);
   if(error){ toonDebugFout(error); return; }
   renderOnderhoud(); renderKlussen();
+  verversWeekendplanModalAlsOpen();
 };
 /* Uitstellen: taak is niet gedaan, maar duikt tot deze datum niet meer op als
    "te laat"/"binnenkort" — anders dan afvinken reset dit de frequentie-cyclus niet. */
@@ -2695,6 +2686,21 @@ window.uitstellenTot = async function(taakId, datum){
   const {error} = await db.from('taken').update({uitgesteld_tot: datum || null}).eq('id', taakId);
   if(error){ toonDebugFout(error); return; }
   renderOnderhoud(); renderKlussen();
+  verversWeekendplanModalAlsOpen();
+};
+/* Specifieke dag plannen — werkt voor elke taak, elke dag van de week, niet
+   alleen binnen de weekendplanning. Overschrijft dit-weekend/volgende-week. */
+window.planOpDatum = async function(taakId, datum){
+  if(!datum) return;
+  const taak = taken.find(t=>t.id===taakId);
+  if(!taak) return;
+  taak.geplandOp = datum;
+  taak.ditWeekend = false;
+  taak.volgendeWeek = false;
+  const {error} = await db.from('taken').update({gepland_op: datum, dit_weekend:false, volgende_week:false}).eq('id', taakId);
+  if(error){ toonDebugFout(error); return; }
+  renderOnderhoud(); renderKlussen(); renderDashboard();
+  verversWeekendplanModalAlsOpen();
 };
 window.toonCtxMenu = function(evt, taakId){
   evt.preventDefault();
@@ -2708,6 +2714,10 @@ window.toonCtxMenu = function(evt, taakId){
       <button onclick="afgerondOp('${taakId}', lokaleDatumString(new Date())); sluitCtx();"><i class="ti ti-check"></i>Vandaag afgerond</button>
       <button onclick="wisselWeekend('${taakId}'); sluitCtx();" style="color:${taak.ditWeekend?'var(--pink)':'inherit'};"><i class="ti ${taak.ditWeekend?'ti-star-filled':'ti-star'}"></i>${taak.ditWeekend?'Van dit weekend af':'Toevoegen aan dit weekend'}</button>
       <button onclick="wisselVolgendeWeek('${taakId}'); sluitCtx();" style="color:${taak.volgendeWeek?'var(--blue)':'inherit'};"><i class="ti ti-calendar-event"></i>${taak.volgendeWeek?'Van volgende week af':'Toevoegen aan volgende week'}</button>
+      <div class="datepick" style="flex-direction:column; align-items:stretch; gap:4px;">
+        <label style="font-size:11px; color:var(--text-muted);">Specifieke dag plannen</label>
+        <input type="date" id="ctxSpecifiekeDag" value="${taak.geplandOp||''}" onchange="planOpDatum('${taakId}', this.value); sluitCtx();">
+      </div>
       <button onclick="bewerkTaak('${taakId}'); sluitCtx();">✎ Bewerken (naam/categorie)</button>
       <div class="datepick" style="flex-direction:column; align-items:stretch; gap:4px;">
         <label style="font-size:11px; color:var(--text-muted);">Afgerond op andere datum</label>
@@ -2766,6 +2776,7 @@ window.afgerondOp = async function(taakId, datum){
     if(error){ toonDebugFout(error); return; }
   }
   renderOnderhoud(); renderKlussen();
+  verversWeekendplanModalAlsOpen();
 };
 window.heropenKlus = async function(taakId){
   const taak = taken.find(t=>t.id===taakId);
@@ -2775,12 +2786,14 @@ window.heropenKlus = async function(taakId){
   const {error} = await db.from('taken').update({voltooid:false, voltooid_op:null}).eq('id', taakId);
   if(error){ toonDebugFout(error); return; }
   renderKlussen();
+  verversWeekendplanModalAlsOpen();
 };
 window.verwijderTaak = async function(taakId){
   taken = taken.filter(t=>t.id!==taakId);
   const {error} = await db.from('taken').delete().eq('id', taakId);
   if(error){ toonDebugFout(error); }
   renderOnderhoud(); renderKlussen();
+  verversWeekendplanModalAlsOpen();
 };
 
 let langIndrukTimer = null;
@@ -3513,6 +3526,15 @@ async function zetPushAbonnementOp(){
     }, {onConflict:'endpoint'});
   }catch(e){ console.error("push-abonnement mislukt:", e); }
 }
+
+window.stuurTestPush = async function(){
+  try{
+    const res = await fetch("/.netlify/functions/stuur-herinneringen?test=1");
+    const tekst = await res.text();
+    if(res.ok) alert("Test-melding verstuurd (als je 'm niet ziet: check of pushmeldingen aanstaan voor deze geïnstalleerde app).");
+    else alert("Kon geen test-melding versturen: " + tekst);
+  }catch(e){ alert("Kon de functie niet bereiken: " + e.message); }
+};
 
 if("serviceWorker" in navigator){
   navigator.serviceWorker.register("/service-worker.js").then(()=>{
