@@ -1,5 +1,2 @@
-{
-  "dependencies": {
-    "web-push": "^3.6.7"
-  }
-}
+[functions."stuur-herinneringen"]
+  schedule = "0 * * * *"
