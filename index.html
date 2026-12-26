@@ -3561,9 +3561,9 @@ async function zetPushAbonnementOp(){
 
 window.stuurTestPush = async function(){
   try{
-    const res = await fetch("/.netlify/functions/stuur-herinneringen?test=1");
+    const res = await fetch("/.netlify/functions/test-push");
     const tekst = await res.text();
-    if(res.ok) alert("Test-melding verstuurd (als je 'm niet ziet: check of pushmeldingen aanstaan voor deze geïnstalleerde app).");
+    if(res.ok) alert(tekst);
     else alert("Kon geen test-melding versturen: " + tekst);
   }catch(e){ alert("Kon de functie niet bereiken: " + e.message); }
 };

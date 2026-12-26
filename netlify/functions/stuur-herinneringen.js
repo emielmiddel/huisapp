@@ -7,9 +7,10 @@
    - zaterdag 20:00 check-in: hoeveel staat er nog open voor dit weekend?
    - zondag  19:00  check-in: alles afgerond, of nog iets te doen / weekend afsluiten?
 
-   Is ook gewoon als normale HTTP-functie aan te roepen (bv. vanuit de app-knop
-   "Stuur test-pushmelding") met ?test=1 in de URL — dat negeert dag/tijd en de
-   dubbel-verstuur-check en stuurt direct 1 testmelding naar alle abonnementen.
+   Let op: Netlify blokkeert directe/handmatige aanroepen van een functie die
+   hier een "schedule" voor heeft — test 'm daarom niet rechtstreeks, gebruik
+   de losse test-push.js-functie (of Netlify's eigen "Trigger function"-knop
+   in de Functions-tab) om te testen of pushmeldingen werken.
 
    Benodigde Netlify-omgevingsvariabelen (alleen de VAPID-sleutels zijn geheim;
    de Supabase-publishable-key staat net als in de rest van de app gewoon in de code):
@@ -89,7 +90,7 @@ async function magVersturen(db, sleutel) {
   return !error; // insert faalt (unique constraint) als 'ie al verstuurd is
 }
 
-exports.handler = async (event) => {
+exports.handler = async () => {
   const VAPID_PUBLIC_KEY = process.env.VAPID_PUBLIC_KEY;
   const VAPID_PRIVATE_KEY = process.env.VAPID_PRIVATE_KEY;
   const VAPID_SUBJECT = process.env.VAPID_SUBJECT || "mailto:info@example.com";
@@ -101,17 +102,6 @@ exports.handler = async (event) => {
 
   webpush.setVapidDetails(VAPID_SUBJECT, VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY);
   const db = createClient(SUPABASE_URL, SUPABASE_KEY);
-
-  const isTest = !!(event && event.queryStringParameters && event.queryStringParameters.test);
-  if (isTest) {
-    await verstuurAanAllen(db, {
-      titel: "Test-pushmelding ✅",
-      body: "Als je dit ziet werkt de pushmelding-koppeling van de huisapp.",
-      type: "test",
-      tag: "huisapp-test-" + Date.now()
-    });
-    return { statusCode: 200, body: "Testmelding verstuurd." };
-  }
 
   const { weekdag, datum, uur } = amsterdamNu();
 
