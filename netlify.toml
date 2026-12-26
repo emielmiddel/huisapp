@@ -1,2 +1,5 @@
 [functions."stuur-herinneringen"]
   schedule = "0 * * * *"
+
+[build.environment]
+  SECRETS_SCAN_OMIT_KEYS = "VAPID_PUBLIC_KEY"
