@@ -218,8 +218,9 @@
         <button class="fab" style="background:var(--teal-bg); color:var(--teal);" onclick="toonWeekendplanning()"><i class="ti ti-calendar-event"></i>Plan je weekend</button>
         <button class="fab" style="background:var(--surface-2); color:var(--text-2);" onclick="weekendAfsluiten()"><i class="ti ti-flag-check"></i>Weekend afsluiten</button>
       </div>
-      <div style="text-align:center; margin-top:6px;">
+      <div style="text-align:center; margin-top:6px; display:flex; gap:14px; justify-content:center; flex-wrap:wrap;">
         <button onclick="stuurTestPush()" style="background:none; border:none; color:var(--text-muted); font-size:12px; text-decoration:underline;">Stuur test-pushmelding</button>
+        <button id="pushToggleKnop" onclick="wisselPushMeldingen()" style="background:none; border:none; color:var(--text-muted); font-size:12px; text-decoration:underline;">Pushmeldingen uitzetten (dit toestel)</button>
       </div>
     </div>
 
@@ -2862,6 +2863,7 @@ function toonApp(){
   document.getElementById("bottomnav").classList.remove("hidden");
   document.getElementById("whoLabel").textContent = huidigProfiel;
   if(typeof zetPushAbonnementOp === "function") zetPushAbonnementOp();
+  if(typeof verversPushKnopLabel === "function") verversPushKnopLabel();
 }
 function controleerPin(){
   if(pinInvoer === PINS[huidigProfiel]){
@@ -3499,8 +3501,38 @@ function base64UrlNaarUint8Array(base64Url){
   for(let i=0;i<ruw.length;i++) output[i] = ruw.charCodeAt(i);
   return output;
 }
+/* Per-toestel aan/uit: "ik wil pushmeldingen, mijn partner op haar eigen
+   toestel niet" — dit staat los van elkaar, want elk toestel heeft zijn
+   eigen abonnement (endpoint). */
+function pushStaatUit(){
+  try{ return localStorage.getItem("huisapp-push-uit") === "1"; }catch(e){ return false; }
+}
+function verversPushKnopLabel(){
+  const el = document.getElementById("pushToggleKnop");
+  if(el) el.textContent = pushStaatUit() ? "Pushmeldingen aanzetten (dit toestel)" : "Pushmeldingen uitzetten (dit toestel)";
+}
+window.wisselPushMeldingen = async function(){
+  if(pushStaatUit()){
+    try{ localStorage.removeItem("huisapp-push-uit"); }catch(e){}
+    await zetPushAbonnementOp();
+  } else {
+    try{ localStorage.setItem("huisapp-push-uit", "1"); }catch(e){}
+    try{
+      if("serviceWorker" in navigator){
+        const reg = await navigator.serviceWorker.ready;
+        const abo = await reg.pushManager.getSubscription();
+        if(abo){
+          await db.from('push_subscriptions').delete().eq('endpoint', abo.endpoint);
+          await abo.unsubscribe();
+        }
+      }
+    }catch(e){ console.error("uitzetten pushmeldingen mislukt:", e); }
+  }
+  verversPushKnopLabel();
+};
 async function zetPushAbonnementOp(){
   if(!isStandalonePwa()) return; // geen gezeur bij een los browsertabblad
+  if(pushStaatUit()) return; // dit toestel heeft 'm bewust uitgezet
   if(!("serviceWorker" in navigator) || !("PushManager" in window)) return;
   if(VAPID_PUBLIC_KEY.startsWith("VERVANG_MIJ")) return; // nog niet ingesteld
   try{
