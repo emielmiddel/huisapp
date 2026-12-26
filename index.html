@@ -214,7 +214,10 @@
     <div class="card" style="margin-bottom:16px;">
       <div class="card-header"><span class="icon-badge" style="background:var(--pink-bg); color:var(--pink);"><i class="ti ti-star"></i></span><p class="section-title">Dit weekend</p></div>
       <div id="dashWeekend"></div>
-      <div class="fab-wrap"><button class="fab" style="background:var(--surface-2); color:var(--text-2);" onclick="weekendAfsluiten()"><i class="ti ti-flag-check"></i>Weekend afsluiten</button></div>
+      <div class="fab-wrap" style="gap:8px; flex-wrap:wrap;">
+        <button class="fab" style="background:var(--teal-bg); color:var(--teal);" onclick="toonWeekendplanning()"><i class="ti ti-calendar-event"></i>Plan je weekend</button>
+        <button class="fab" style="background:var(--surface-2); color:var(--text-2);" onclick="weekendAfsluiten()"><i class="ti ti-flag-check"></i>Weekend afsluiten</button>
+      </div>
     </div>
 
     <div id="dashVakantieKaart"></div>
@@ -454,6 +457,11 @@ const FREQ_REGELS = {
 const SUPABASE_URL = "https://ohrbwqfatksamldgjimj.supabase.co";
 const SUPABASE_KEY = "sb_publishable_NaQ8FBOQLQFc6qhIYRN4vw_zeO5YmDN";
 const db = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+/* Pushmeldingen: dit is de PUBLIEKE VAPID-sleutel (hoort client-side, net als de
+   Supabase-publishable-key hierboven). Vervang dit na het genereren van je eigen
+   VAPID-sleutelpaar (zie de instructies die bij deze update horen). */
+const VAPID_PUBLIC_KEY = "BLJDcwP5PVu-Gg5IfqBTnFRxL2r_O8751UHkwrkohtcEuzidDLI3Crtdj4ygS6s77d9mftkdigGJdcEmx9Dyeog";
 
 function toonDebugFout(error){
   const tekst = (error && (error.message || error.hint || error.details)) || JSON.stringify(error);
@@ -736,7 +744,8 @@ async function laadTaken(){
     id:r.id, naam:r.naam, categorie:(r.categorieen && r.categorieen.naam) || 'Overig',
     frequentie:r.frequentie, laatstGedaan:r.laatst_gedaan, geplandOp:r.gepland_op,
     voltooid:r.voltooid, volgorde:r.volgorde||0, ditWeekend:r.dit_weekend||false,
-    laatstGedaanDoor:r.laatst_gedaan_door, voltooidOp:r.voltooid_op
+    laatstGedaanDoor:r.laatst_gedaan_door, voltooidOp:r.voltooid_op,
+    volgendeWeek:r.volgende_week||false, uitgesteldTot:r.uitgesteld_tot
   }));
 }
 
@@ -962,11 +971,18 @@ function berekenStatus(taak){
     }
     return {status:"niet gepland"};
   }
+  const vandaag = new Date();
+  /* Uitgesteld: de taak is NIET gedaan, maar je hebt 'm even vooruitgeschoven — dat
+     telt niet als "gedaan" (de frequentie-cyclus reset niet), maar voorkomt wel dat
+     'ie als "te laat"/"binnenkort" blijft opduiken tot de uitgestelde datum voorbij is. */
+  if(taak.uitgesteldTot){
+    const tot = new Date(taak.uitgesteldTot);
+    if(tot >= new Date(vandaag.toDateString())) return {status:"uitgesteld", uitgesteldTot: taak.uitgesteldTot};
+  }
   const regel = FREQ_REGELS[taak.frequentie] || FREQ_REGELS["Maandelijks"];
   const laatst = new Date(taak.laatstGedaan);
   const volgende = new Date(laatst.getTime() + regel.interval*86400000);
   const waarschuwing = new Date(volgende.getTime() - regel.waarschuwing*86400000);
-  const vandaag = new Date();
   let status = "op schema";
   if(vandaag > volgende) status = "te laat";
   else if(vandaag >= waarschuwing) status = "binnenkort";
@@ -980,7 +996,8 @@ const STATUS_STYLE = {
   "onbekend": {bg:"var(--purple-bg)", fg:"var(--purple)", label:"Onbekend", icon:"ti-help"},
   "voltooid": {bg:"var(--green-bg)", fg:"var(--green)", label:"Voltooid", icon:"ti-check"},
   "gepland": {bg:"var(--blue-bg)", fg:"var(--blue)", label:"Gepland", icon:"ti-calendar-event"},
-  "niet gepland": {bg:"var(--surface-2)", fg:"var(--text-muted)", label:"Nog niet gepland", icon:"ti-minus"}
+  "niet gepland": {bg:"var(--surface-2)", fg:"var(--text-muted)", label:"Nog niet gepland", icon:"ti-minus"},
+  "uitgesteld": {bg:"var(--blue-bg)", fg:"var(--blue)", label:"Uitgesteld", icon:"ti-hourglass"}
 };
 
 function statusBadge(status){
@@ -1007,10 +1024,17 @@ function renderTaakRij(taak, {toonDatumVeld}={}){
   const {status} = berekenStatus(taak);
   const st = STATUS_STYLE[status];
   const doorWie = taak.laatstGedaanDoor ? ` (${taak.laatstGedaanDoor})` : "";
-  const sub = taak.frequentie === "Eenmalig"
-    ? (taak.voltooid ? "Afgerond door " + (taak.laatstGedaanDoor || "onbekend")
-      : taak.geplandOp ? "Gepland op " + formatDatumNL(taak.geplandOp) : "Nog niet gepland")
-    : taak.frequentie + " · laatst gedaan " + formatDatumNL(taak.laatstGedaan) + doorWie;
+  let sub;
+  if(taak.frequentie === "Eenmalig"){
+    sub = taak.voltooid ? "Afgerond door " + (taak.laatstGedaanDoor || "onbekend")
+      : taak.geplandOp ? "Gepland op " + formatDatumNL(taak.geplandOp) : "Nog niet gepland";
+  } else {
+    sub = taak.frequentie + " · laatst gedaan " + formatDatumNL(taak.laatstGedaan) + doorWie;
+    if(status === "uitgesteld") sub += " · uitgesteld tot " + formatDatumNL(taak.uitgesteldTot);
+    else if(taak.geplandOp) sub += " · gepland op " + formatDatumNL(taak.geplandOp);
+  }
+  if(taak.ditWeekend) sub += " · dit weekend";
+  else if(taak.volgendeWeek) sub += " · volgende week";
   return `
     <div class="taak-item" data-taak-id="${taak.id}" style="border-left-color:${st.fg};" oncontextmenu="toonCtxMenu(event,'${taak.id}'); return false;">
       <span class="sleep-handle" style="cursor:grab; padding:10px 8px 10px 0; display:flex; align-items:center; font-size:16px; font-weight:700; color:${st.fg}; letter-spacing:-2px; line-height:1;">⋮⋮</span>
@@ -1033,6 +1057,7 @@ function renderTaakRij(taak, {toonDatumVeld}={}){
 
 const STATUS_GROEPEN = [
   {status:"te laat", label:"Te laat", icon:"ti-alert-triangle", bg:"var(--red-bg)", fg:"var(--red)"},
+  {status:"uitgesteld", label:"Uitgesteld", icon:"ti-hourglass", bg:"var(--blue-bg)", fg:"var(--blue)"},
   {status:"binnenkort", label:"Binnenkort", icon:"ti-clock", bg:"var(--amber-bg)", fg:"var(--amber)"},
   {status:"op schema", label:"Op schema", icon:"ti-check", bg:"var(--green-bg)", fg:"var(--green)"},
   {status:"onbekend", label:"Onbekend (geen frequentie)", icon:"ti-help", bg:"var(--purple-bg)", fg:"var(--purple)"}
@@ -2179,8 +2204,12 @@ function hoeveelheidMetAantal(it, key){
   if(aantal <= 1) return it.hoeveelheid;
   return it.hoeveelheid ? `${aantal}x ${it.hoeveelheid}` : `${aantal}x`;
 }
+/* teKopenPool = alles wat echt op je bestellijst hoort te staan: de verzamelde pool mét
+   de herinneringen (magnetronmaaltijden, maaltijdpakketten...) erbij — die laatste hebben
+   geen vaste productnaam, maar moeten net zo goed meegenomen worden als je bestelt, dus
+   staan ze gewoon als rij tussen de rest, onder een eigen "Nog te kiezen"-kopje. */
 function teKopenPool(){
-  return samengevoegdePool()
+  const uitPool = samengevoegdePool()
     .filter(it=>!wizardOpVoorraad.has(it.naam.trim().toLowerCase()))
     .filter(it=>!wizardVerwerkt.has(it.naam.trim().toLowerCase()))
     .map(it=>{
@@ -2189,32 +2218,37 @@ function teKopenPool(){
       if(wizardWinkelOverride.has(key)) out.winkel = wizardWinkelOverride.get(key);
       return out;
     });
+  const uitHerinneringen = wizardHerinneringen
+    .filter(h=>!wizardVerwerkt.has(h.naam.trim().toLowerCase()))
+    .map(h=>{
+      const key = h.naam.trim().toLowerCase();
+      return {
+        naam: h.naam,
+        hoeveelheid: h.aantal > 1 ? `${h.aantal}x` : "",
+        winkel: wizardWinkelOverride.has(key) ? wizardWinkelOverride.get(key) : 'jumbo',
+        categorie: 'Nog te kiezen',
+        locatie: 'Overig',
+        jumboUrl: null,
+        bronnen: []
+      };
+    });
+  return uitPool.concat(uitHerinneringen);
 }
 window.wizardWinkelOverrideZet = function(key, winkel){ wizardWinkelOverride.set(key, winkel); renderWizard(); };
-function renderWizardHerinneringenKaart(){
-  if(wizardHerinneringen.length === 0) return "";
-  return `
-    <div class="card" style="margin-bottom:12px; border:1px dashed var(--border);">
-      <p class="section-title" style="margin-top:0;">Nog zelf te kiezen bij het bestellen</p>
-      ${wizardHerinneringen.map(h=>`<div class="boodschap-item"><span style="flex:1;">${h.naam}${h.aantal>1?` <span style="color:var(--text-muted); font-size:12px;">× ${h.aantal}</span>`:''}</span></div>`).join('')}
-      <a href="https://www.jumbo.com" target="_blank" rel="noopener" style="font-size:12px;">Open Jumbo →</a>
-    </div>
-  `;
-}
 function renderWizardOverzicht(){
   const rijen = teKopenPool();
-  const herinneringenHtml = renderWizardHerinneringenKaart();
   if(rijen.length === 0) return `
-    ${herinneringenHtml}
     <p style="font-size:13px; color:var(--text-muted);">Niks te kopen — of je hebt nog niks verzameld, of alles staat al op voorraad.</p>
-    <button onclick="wizardAfronden()" style="font-size:12px; color:var(--text-muted);">Wizard afronden en opnieuw beginnen</button>
+    <button onclick="wizardAfrondenBevestigen()" style="font-size:12px; color:var(--text-muted);">Wizard afronden en opnieuw beginnen</button>
   `;
   const groepen = {};
   rijen.forEach(r=>{ (groepen[r.winkel] = groepen[r.winkel]||[]).push(r); });
   const overzichtHtml = Object.keys(groepen).sort().map(w=>{
     const catGroepen = {};
     groepen[w].forEach(r=>{ (catGroepen[r.categorie||'Overig'] = catGroepen[r.categorie||'Overig']||[]).push(r); });
-    const catKeys = BOODSCHAP_CATEGORIEEN.filter(c=>catGroepen[c]).concat(Object.keys(catGroepen).filter(c=>!BOODSCHAP_CATEGORIEEN.includes(c)));
+    /* "Nog te kiezen" (herinneringen) en andere niet-standaardcategorieën staan bovenaan,
+       zodat je ze niet mist tussen de rest. */
+    const catKeys = Object.keys(catGroepen).filter(c=>!BOODSCHAP_CATEGORIEEN.includes(c)).concat(BOODSCHAP_CATEGORIEEN.filter(c=>catGroepen[c]));
     return `
     <p class="section-title" style="text-transform:capitalize;">${w} (${groepen[w].length})</p>
     <div class="card" style="margin-bottom:12px;">${catKeys.map(cat=>`
@@ -2234,17 +2268,22 @@ function renderWizardOverzicht(){
   const jumboCount = (groepen['jumbo']||[]).length;
   const nietJumboCount = rijen.length - jumboCount;
   return `
-    ${herinneringenHtml}
     ${overzichtHtml}
     <div style="display:flex; flex-direction:column; gap:8px; margin-top:8px;">
       ${nietJumboCount ? `<button class="primary" onclick="wizardZetOpLijstjes()">Zet winkellijstje klaar (${nietJumboCount}, niet-Jumbo)</button>` : ''}
       ${jumboCount ? `<button onclick="wizardToonJumboAfvinklijst()">Toon Jumbo-bestellijst (${jumboCount})</button>` : ''}
       <button onclick="wizardZetAllesOpLijstjes()" style="font-size:12px; color:var(--text-muted); background:none;">Of: zet alles (incl. Jumbo) op de winkellijstjes</button>
-      <button onclick="wizardAfronden()" style="font-size:12px; color:var(--text-muted); background:none;">Boodschappen al bezorgd? Rond de wizard af</button>
     </div>
     <div id="wizardJumboAfvinklijst"></div>
+    <button class="primary" onclick="wizardAfrondenBevestigen()" style="width:100%; margin-top:18px; background:var(--green); color:#fff;">✓ Besteld / gekocht — rond deze ronde af</button>
+    <p style="font-size:11px; color:var(--text-muted); text-align:center; margin-top:6px;">Deze ronde blijft bewaard, dus je kunt 'm later altijd terugvinden.</p>
   `;
 }
+window.wizardAfrondenBevestigen = function(){
+  if(confirm("Alles besteld of gekocht? Deze ronde wordt dan afgesloten en de wizard begint weer bij stap 1. Je bestelgeschiedenis blijft gewoon bewaard.")){
+    wizardAfronden();
+  }
+};
 async function wizardSchrijfNaarLijstjes(filterFn, volledigAfronden){
   const items = teKopenPool().filter(filterFn);
   if(items.length === 0) return;
@@ -2268,11 +2307,14 @@ window.wizardToonJumboAfvinklijst = function(){
   try{ afgevinkt = JSON.parse(localStorage.getItem(key) || '[]'); }catch(e){ afgevinkt = []; }
   const groepen = {};
   rijen.forEach((r,i)=>{ (groepen[r.categorie] = groepen[r.categorie]||[]).push({...r, _i:i}); });
+  /* Niet-standaardcategorieën (bv. "Nog te kiezen" uit de herinneringen) ook meenemen i.p.v.
+     stilletjes laten vallen, en bovenaan zetten zodat je ze niet overslaat. */
+  const catKeys = Object.keys(groepen).filter(c=>!BOODSCHAP_CATEGORIEEN.includes(c)).concat(BOODSCHAP_CATEGORIEEN.filter(c=>groepen[c]));
   const el = document.getElementById('wizardJumboAfvinklijst');
   function teken(){
     el.innerHTML = `
       <p class="section-title" style="margin-top:16px;">Jumbo-bestellijst — vink af terwijl je bestelt</p>
-      ${BOODSCHAP_CATEGORIEEN.filter(c=>groepen[c]).map(cat=>`
+      ${catKeys.map(cat=>`
         <p class="section-title">${cat}</p>
         <div class="card" style="margin-bottom:12px;">${groepen[cat].map(r=>{
           const af = afgevinkt.includes(r._i);
@@ -2282,6 +2324,7 @@ window.wizardToonJumboAfvinklijst = function(){
           </div>`;
         }).join('')}</div>
       `).join('')}
+      <a href="https://www.jumbo.com" target="_blank" rel="noopener" style="font-size:12px;">Open Jumbo →</a>
     `;
   }
   window.wizardJumboVink = function(i){
@@ -2542,11 +2585,114 @@ window.weekendAfsluiten = async function(){
   renderOnderhoud(); renderKlussen(); renderDashboard();
 };
 
+/* --- Plan je weekend: loop taken door die nog ergens een keuze nodig hebben
+   (gepland of niet), en kies per taak: dit weekend, volgende week, of een
+   specifieke dag. "Later beslissen" verbergt 'm alleen voor deze sessie. --- */
+let weekendplanOvergeslagen = new Set();
+function kandidatenVoorWeekendplanning(){
+  const vandaag = new Date(new Date().toDateString());
+  return taken.filter(t=>{
+    if(weekendplanOvergeslagen.has(t.id)) return false;
+    if(t.frequentie === "Eenmalig"){
+      if(t.voltooid || t.ditWeekend || t.volgendeWeek) return false;
+      if(t.geplandOp) return new Date(t.geplandOp) < vandaag; // alleen te laat geplande klussen
+      return true; // nog niet gepland
+    }
+    if(t.frequentie === "Onbekend") return false;
+    if(t.ditWeekend || t.volgendeWeek) return false;
+    const {status} = berekenStatus(t);
+    return status === "te laat" || status === "binnenkort";
+  }).sort((a,b)=>a.naam.localeCompare(b.naam));
+}
+function renderWeekendplanning(){
+  const lijst = kandidatenVoorWeekendplanning();
+  if(lijst.length === 0) return `<p style="font-size:13px; color:var(--text-muted);">Niks te plannen — alles staat al ergens, of is nog niet aan de beurt. 🎉</p>`;
+  return lijst.map(t=>{
+    const info = catInfo(t.categorie);
+    return `
+    <div style="margin-bottom:14px; padding-bottom:14px; border-bottom:1px solid var(--border);">
+      <div class="taak-item" style="border:none; padding:0 0 8px;">
+        <span class="cat-icon" style="background:${info.bg}; color:${info.fg};"><i class="ti ${info.icon}"></i></span>
+        <div class="info"><div class="naam">${t.naam}</div><div class="meta">${t.categorie}</div></div>
+      </div>
+      <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
+        <button onclick="weekendplanKies('${t.id}','weekend')" style="font-size:12px;">Dit weekend</button>
+        <button onclick="weekendplanKies('${t.id}','volgende_week')" style="font-size:12px;">Volgende week</button>
+        <input type="date" id="weekendplanDatum-${t.id}" style="width:auto; font-size:12px; padding:5px 6px;">
+        <button onclick="weekendplanSpecifiek('${t.id}')" style="font-size:12px;">Specifieke dag</button>
+        <button onclick="weekendplanSla('${t.id}')" style="font-size:12px; color:var(--text-muted); background:none;">Later beslissen</button>
+      </div>
+    </div>`;
+  }).join('');
+}
+function vulWeekendplanModal(){
+  const el = document.getElementById("weekendplanLijst");
+  if(el) el.innerHTML = renderWeekendplanning();
+}
+window.toonWeekendplanning = function(){
+  weekendplanOvergeslagen = new Set();
+  toonModal(`
+    <h3>Plan je weekend</h3>
+    <p style="font-size:13px; color:var(--text-muted); margin-top:-6px;">Loop deze taken door en kies: dit weekend, volgende week, of een specifieke dag.</p>
+    <div id="weekendplanLijst"></div>
+    <div class="modal-actions"><button class="primary" onclick="sluitModal()">Klaar</button></div>
+  `);
+  vulWeekendplanModal();
+};
+window.weekendplanKies = async function(taakId, soort){
+  const taak = taken.find(t=>t.id===taakId);
+  if(!taak) return;
+  if(soort === 'weekend'){ taak.ditWeekend = true; taak.volgendeWeek = false; }
+  else { taak.volgendeWeek = true; taak.ditWeekend = false; }
+  const {error} = await db.from('taken').update({dit_weekend: taak.ditWeekend, volgende_week: taak.volgendeWeek}).eq('id', taakId);
+  if(error){ toonDebugFout(error); return; }
+  renderOnderhoud(); renderKlussen(); renderDashboard();
+  vulWeekendplanModal();
+};
+window.weekendplanSpecifiek = async function(taakId){
+  const input = document.getElementById("weekendplanDatum-"+taakId);
+  const datum = input ? input.value : "";
+  if(!datum) return;
+  const taak = taken.find(t=>t.id===taakId);
+  if(!taak) return;
+  taak.geplandOp = datum;
+  taak.ditWeekend = false;
+  taak.volgendeWeek = false;
+  const {error} = await db.from('taken').update({gepland_op: datum, dit_weekend:false, volgende_week:false}).eq('id', taakId);
+  if(error){ toonDebugFout(error); return; }
+  renderOnderhoud(); renderKlussen(); renderDashboard();
+  vulWeekendplanModal();
+};
+window.weekendplanSla = function(taakId){
+  weekendplanOvergeslagen.add(taakId);
+  vulWeekendplanModal();
+};
+
 window.wisselWeekend = async function(taakId){
   const taak = taken.find(t=>t.id===taakId);
   if(!taak) return;
   taak.ditWeekend = !taak.ditWeekend;
-  const {error} = await db.from('taken').update({dit_weekend: taak.ditWeekend}).eq('id', taakId);
+  if(taak.ditWeekend) taak.volgendeWeek = false;
+  const {error} = await db.from('taken').update({dit_weekend: taak.ditWeekend, volgende_week: taak.volgendeWeek}).eq('id', taakId);
+  if(error){ toonDebugFout(error); return; }
+  renderOnderhoud(); renderKlussen();
+};
+window.wisselVolgendeWeek = async function(taakId){
+  const taak = taken.find(t=>t.id===taakId);
+  if(!taak) return;
+  taak.volgendeWeek = !taak.volgendeWeek;
+  if(taak.volgendeWeek) taak.ditWeekend = false;
+  const {error} = await db.from('taken').update({volgende_week: taak.volgendeWeek, dit_weekend: taak.ditWeekend}).eq('id', taakId);
+  if(error){ toonDebugFout(error); return; }
+  renderOnderhoud(); renderKlussen();
+};
+/* Uitstellen: taak is niet gedaan, maar duikt tot deze datum niet meer op als
+   "te laat"/"binnenkort" — anders dan afvinken reset dit de frequentie-cyclus niet. */
+window.uitstellenTot = async function(taakId, datum){
+  const taak = taken.find(t=>t.id===taakId);
+  if(!taak) return;
+  taak.uitgesteldTot = datum || null;
+  const {error} = await db.from('taken').update({uitgesteld_tot: datum || null}).eq('id', taakId);
   if(error){ toonDebugFout(error); return; }
   renderOnderhoud(); renderKlussen();
 };
@@ -2561,11 +2707,17 @@ window.toonCtxMenu = function(evt, taakId){
     <div class="ctxmenu" style="left:${x}px; top:${y}px;" onclick="event.stopPropagation();">
       <button onclick="afgerondOp('${taakId}', lokaleDatumString(new Date())); sluitCtx();"><i class="ti ti-check"></i>Vandaag afgerond</button>
       <button onclick="wisselWeekend('${taakId}'); sluitCtx();" style="color:${taak.ditWeekend?'var(--pink)':'inherit'};"><i class="ti ${taak.ditWeekend?'ti-star-filled':'ti-star'}"></i>${taak.ditWeekend?'Van dit weekend af':'Toevoegen aan dit weekend'}</button>
+      <button onclick="wisselVolgendeWeek('${taakId}'); sluitCtx();" style="color:${taak.volgendeWeek?'var(--blue)':'inherit'};"><i class="ti ti-calendar-event"></i>${taak.volgendeWeek?'Van volgende week af':'Toevoegen aan volgende week'}</button>
       <button onclick="bewerkTaak('${taakId}'); sluitCtx();">✎ Bewerken (naam/categorie)</button>
       <div class="datepick" style="flex-direction:column; align-items:stretch; gap:4px;">
         <label style="font-size:11px; color:var(--text-muted);">Afgerond op andere datum</label>
         <input type="date" id="ctxDatum" value="${taak.laatstGedaan||''}" onchange="afgerondOp('${taakId}', this.value); sluitCtx();">
       </div>
+      ${freqOpties.length ? `
+      <div class="datepick" style="flex-direction:column; align-items:stretch; gap:4px;">
+        <label style="font-size:11px; color:var(--text-muted);">Uitstellen tot (niet "gedaan", schuift alleen op)</label>
+        <input type="date" id="ctxUitstellen" value="${taak.uitgesteldTot||''}" onchange="uitstellenTot('${taakId}', this.value); sluitCtx();">
+      </div>` : ''}
       ${freqOpties.length ? `
       <div style="padding:6px 10px; border-top:0.5px solid var(--border); margin-top:4px;">
         <label style="font-size:11px; color:var(--text-muted); display:block; margin-bottom:4px;">Frequentie</label>
@@ -2599,15 +2751,18 @@ window.afgerondOp = async function(taakId, datum){
     const nu = new Date().toISOString();
     taak.voltooid = true;
     taak.ditWeekend = false;
+    taak.volgendeWeek = false;
     taak.laatstGedaanDoor = huidigProfiel;
     taak.voltooidOp = nu;
-    const {error} = await db.from('taken').update({voltooid:true, dit_weekend:false, laatst_gedaan_door:huidigProfiel, voltooid_op:nu}).eq('id', taakId);
+    const {error} = await db.from('taken').update({voltooid:true, dit_weekend:false, volgende_week:false, laatst_gedaan_door:huidigProfiel, voltooid_op:nu}).eq('id', taakId);
     if(error){ toonDebugFout(error); return; }
   } else {
     taak.laatstGedaan = datum;
     taak.ditWeekend = false;
+    taak.volgendeWeek = false;
+    taak.uitgesteldTot = null;
     taak.laatstGedaanDoor = huidigProfiel;
-    const {error} = await db.from('taken').update({laatst_gedaan: datum, dit_weekend:false, laatst_gedaan_door:huidigProfiel}).eq('id', taakId);
+    const {error} = await db.from('taken').update({laatst_gedaan: datum, dit_weekend:false, volgende_week:false, uitgesteld_tot:null, laatst_gedaan_door:huidigProfiel}).eq('id', taakId);
     if(error){ toonDebugFout(error); return; }
   }
   renderOnderhoud(); renderKlussen();
@@ -2693,6 +2848,7 @@ function toonApp(){
   document.getElementById("app").classList.remove("hidden");
   document.getElementById("bottomnav").classList.remove("hidden");
   document.getElementById("whoLabel").textContent = huidigProfiel;
+  if(typeof zetPushAbonnementOp === "function") zetPushAbonnementOp();
 }
 function controleerPin(){
   if(pinInvoer === PINS[huidigProfiel]){
@@ -3316,8 +3472,58 @@ window.zetVakantieInAgenda = async function(){
   renderVakantiePlanner();
 };
 
+/* --- Pushmeldingen: alleen aanbieden als de app als PWA geïnstalleerd/
+   standalone draait, niet bij een los tabblad in de desktop-browser. --- */
+function isStandalonePwa(){
+  return window.matchMedia('(display-mode: standalone)').matches
+    || window.navigator.standalone === true; // oudere iOS Safari
+}
+function base64UrlNaarUint8Array(base64Url){
+  const padding = '='.repeat((4 - base64Url.length % 4) % 4);
+  const base64 = (base64Url + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const ruw = atob(base64);
+  const output = new Uint8Array(ruw.length);
+  for(let i=0;i<ruw.length;i++) output[i] = ruw.charCodeAt(i);
+  return output;
+}
+async function zetPushAbonnementOp(){
+  if(!isStandalonePwa()) return; // geen gezeur bij een los browsertabblad
+  if(!("serviceWorker" in navigator) || !("PushManager" in window)) return;
+  if(VAPID_PUBLIC_KEY.startsWith("VERVANG_MIJ")) return; // nog niet ingesteld
+  try{
+    const reg = await navigator.serviceWorker.ready;
+    let bestaand = await reg.pushManager.getSubscription();
+    if(!bestaand){
+      if(Notification.permission === "default"){
+        const antwoord = await Notification.requestPermission();
+        if(antwoord !== "granted") return;
+      }
+      if(Notification.permission !== "granted") return;
+      bestaand = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: base64UrlNaarUint8Array(VAPID_PUBLIC_KEY)
+      });
+    }
+    const json = bestaand.toJSON();
+    await db.from('push_subscriptions').upsert({
+      profiel: huidigProfiel,
+      endpoint: json.endpoint,
+      p256dh: json.keys.p256dh,
+      auth: json.keys.auth
+    }, {onConflict:'endpoint'});
+  }catch(e){ console.error("push-abonnement mislukt:", e); }
+}
+
 if("serviceWorker" in navigator){
-  navigator.serviceWorker.register("/service-worker.js");
+  navigator.serviceWorker.register("/service-worker.js").then(()=>{
+    if(isStandalonePwa()) zetPushAbonnementOp();
+  });
+  navigator.serviceWorker.addEventListener("message", (event)=>{
+    if(event.data && event.data.type === "open-weekendplanning"){
+      schakelPagina("dashboard");
+      setTimeout(()=> window.toonWeekendplanning && window.toonWeekendplanning(), 300);
+    }
+  });
 }
 init();
 </script>
