@@ -65,20 +65,31 @@ function heeftWeekendplanningNodig(taak) {
 
 async function verstuurAanAllen(db, payload) {
   const { data: abonnementen, error } = await db.from("push_subscriptions").select("*");
-  if (error || !abonnementen) return;
+  if (error) { console.error("verstuurAanAllen: kon push_subscriptions niet laden:", error.message); return; }
+  if (!abonnementen || abonnementen.length === 0) {
+    console.log("verstuurAanAllen: geen pushabonnementen gevonden, niks te versturen voor:", payload.titel);
+    return;
+  }
+  let gelukt = 0, mislukt = 0;
   await Promise.all(abonnementen.map(async (abo) => {
     try {
       await webpush.sendNotification(
         { endpoint: abo.endpoint, keys: { p256dh: abo.p256dh, auth: abo.auth } },
         JSON.stringify(payload)
       );
+      gelukt++;
     } catch (e) {
+      mislukt++;
+      // Altijd loggen, ook als het geen 404/410 is — anders faalt dit onzichtbaar.
+      console.error(`verstuurAanAllen: versturen mislukt voor profiel ${abo.profiel} (status ${e.statusCode || "?"}):`, e.body || e.message || e);
       // 404/410 = abonnement niet meer geldig (bv. app opnieuw geïnstalleerd) -> opruimen
       if (e.statusCode === 404 || e.statusCode === 410) {
         await db.from("push_subscriptions").delete().eq("endpoint", abo.endpoint);
+        console.log(`verstuurAanAllen: verlopen abonnement van profiel ${abo.profiel} opgeruimd.`);
       }
     }
   }));
+  console.log(`verstuurAanAllen: "${payload.titel}" -> ${gelukt} gelukt, ${mislukt} mislukt (van ${abonnementen.length} abonnement(en)).`);
 }
 
 function nogOpenDitWeekend(taken) {
@@ -87,6 +98,12 @@ function nogOpenDitWeekend(taken) {
 
 async function magVersturen(db, sleutel) {
   const { error } = await db.from("verzonden_herinneringen").insert({ sleutel });
+  if (error) {
+    // Dit kan twee dingen betekenen: (a) deze sleutel is al verstuurd (unique
+    // constraint, normaal en verwacht), of (b) een echte DB-fout (tabel mist,
+    // RLS geblokkeerd, etc) — log 'm zodat dat verschil zichtbaar is.
+    console.log(`magVersturen("${sleutel}"): niet verstuurd — ${error.message} (code ${error.code || "?"})`);
+  }
   return !error; // insert faalt (unique constraint) als 'ie al verstuurd is
 }
 
@@ -104,6 +121,7 @@ exports.handler = async () => {
   const db = createClient(SUPABASE_URL, SUPABASE_KEY);
 
   const { weekdag, datum, uur } = amsterdamNu();
+  console.log(`stuur-herinneringen: draait op ${weekdag} ${datum} ${uur}:00 (Europe/Amsterdam).`);
 
   const { data: taken, error } = await db.from("taken").select("*");
   if (error) { console.error(error); return { statusCode: 500, body: "Kon taken niet laden" }; }
