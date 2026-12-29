@@ -224,6 +224,15 @@
       </div>
     </div>
 
+    <div class="card" style="margin-bottom:16px;">
+      <div class="card-header"><span class="icon-badge" style="background:var(--teal-bg); color:var(--teal);"><i class="ti ti-briefcase"></i></span><p class="section-title">Deze werkweek</p></div>
+      <p style="font-size:12px; color:var(--text-muted); margin:-4px 0 10px;">Kleine taakjes voor tussendoor, ma–vr.</p>
+      <div id="dashWerkweek"></div>
+      <div class="fab-wrap" style="gap:8px; flex-wrap:wrap;">
+        <button class="fab" style="background:var(--amber-bg); color:var(--amber);" onclick="toonPrestaties()"><i class="ti ti-trophy"></i>Prestaties deze week</button>
+      </div>
+    </div>
+
     <div id="dashVakantieKaart"></div>
 
     <div class="card">
@@ -339,6 +348,32 @@
     <div class="fab-wrap"><button class="fab" id="btnNieuweTaakKlus" style="background:var(--blue-bg); color:var(--blue);" aria-label="Nieuwe klus"><span style="font-weight:800; font-size:15px;">+</span>Nieuwe klus</button></div>
   </section>
 
+  <section id="page-taken" class="page">
+    <div class="card-header" style="margin-bottom:16px;"><span class="icon-badge" style="width:38px; height:38px; font-size:19px; background:var(--purple-bg); color:var(--purple);"><i class="ti ti-notes"></i></span><h2 style="font-size:19px; font-weight:500; margin:0;">Mijn taken</h2></div>
+    <p style="font-size:12px; color:var(--text-muted); margin:-10px 0 14px;">Alleen voor jou zichtbaar — net als een eigen to-do lijstje.</p>
+    <div class="toolbar" style="flex-wrap:wrap; gap:10px;">
+      <select id="sorteerEigenTaken">
+        <option value="status">Groepeer op status</option>
+      </select>
+      <label style="display:flex; align-items:center; gap:6px; font-size:13px; color:var(--text-muted); margin-left:auto;">
+        <input type="checkbox" id="toonVoltooideEigenTaken"> Toon voltooide taken
+      </label>
+    </div>
+    <div class="card" style="margin-bottom:16px;">
+      <div class="card-header"><span class="icon-badge" style="background:var(--purple-bg); color:var(--purple);"><i class="ti ti-inbox"></i></span><p class="section-title">Backlog (nog niet gepland)</p></div>
+      <div id="eigenTakenBacklog"></div>
+    </div>
+    <div class="card">
+      <div class="card-header"><span class="icon-badge" style="background:var(--green-bg); color:var(--green);"><i class="ti ti-calendar-event"></i></span><p class="section-title">Ingepland</p></div>
+      <div id="eigenTakenGepland"></div>
+    </div>
+    <div id="eigenTakenVoltooidKaart" class="card hidden" style="margin-top:16px;">
+      <div class="card-header"><span class="icon-badge" style="background:var(--surface-2); color:var(--text-muted);"><i class="ti ti-check"></i></span><p class="section-title">Voltooid</p></div>
+      <div id="eigenTakenVoltooid"></div>
+    </div>
+    <div class="fab-wrap"><button class="fab" id="btnNieuweEigenTaak" style="background:var(--purple-bg); color:var(--purple);" aria-label="Nieuwe eigen taak"><span style="font-weight:800; font-size:15px;">+</span>Nieuwe taak</button></div>
+  </section>
+
   <section id="page-spullen" class="page">
     <div class="card-header" style="margin-bottom:16px;"><span class="icon-badge" style="width:38px; height:38px; font-size:19px; background:var(--purple-bg); color:var(--purple);"><i class="ti ti-box"></i></span><h2 style="font-size:19px; font-weight:500; margin:0;">Spullen</h2></div>
     <div class="toolbar">
@@ -395,6 +430,7 @@
   <button class="navitem" data-page="agenda"><span style="font-size:18px;">📅</span><span>Agenda</span></button>
   <button class="navitem" data-page="onderhoud"><span style="font-size:18px;">🔧</span><span>Onderhoud</span></button>
   <button class="navitem" data-page="klussen"><span style="font-size:18px;">✅</span><span>Klussen</span></button>
+  <button class="navitem" data-page="taken"><span style="font-size:18px;">📝</span><span>Taken</span></button>
   <button class="navitem" data-page="spullen"><span style="font-size:18px;">📦</span><span>Spullen</span></button>
   <button class="navitem" data-page="boodschappen"><span style="font-size:18px;">🛒</span><span>Bood.</span></button>
   <button class="navitem" data-page="lijstjes"><span style="font-size:18px;">📋</span><span>Lijstjes</span></button>
@@ -415,6 +451,7 @@ const NAV_ITEMS = [
   {page:"agenda", icon:"📅", label:"Agenda", soon:false},
   {page:"onderhoud", icon:"🔧", label:"Onderhoud", soon:false},
   {page:"klussen", icon:"✅", label:"Klussen", soon:false},
+  {page:"taken", icon:"📝", label:"Mijn taken", soon:false},
   {page:"spullen", icon:"📦", label:"Spullen", soon:false},
   {page:"boodschappen", icon:"🛒", label:"Boodschappen", soon:false},
   {page:"lijstjes", icon:"📋", label:"Lijstjes", soon:false}
@@ -749,7 +786,8 @@ async function laadTaken(){
     frequentie:r.frequentie, laatstGedaan:r.laatst_gedaan, geplandOp:r.gepland_op,
     voltooid:r.voltooid, volgorde:r.volgorde||0, ditWeekend:r.dit_weekend||false,
     laatstGedaanDoor:r.laatst_gedaan_door, voltooidOp:r.voltooid_op,
-    volgendeWeek:r.volgende_week||false, uitgesteldTot:r.uitgesteld_tot
+    volgendeWeek:r.volgende_week||false, uitgesteldTot:r.uitgesteld_tot,
+    dezeWerkweek:r.deze_werkweek||false, eigenaar:r.eigenaar||null
   }));
 }
 
@@ -1054,6 +1092,7 @@ function renderTaakRij(taak, {toonDatumVeld}={}){
   }
   if(taak.ditWeekend) sub += " · dit weekend";
   else if(taak.volgendeWeek) sub += " · volgende week";
+  else if(taak.dezeWerkweek) sub += " · deze werkweek";
   return `
     <div class="taak-item" data-taak-id="${taak.id}" style="border-left-color:${st.fg};" oncontextmenu="toonCtxMenu(event,'${taak.id}'); return false;">
       <span class="sleep-handle" style="cursor:grab; padding:10px 8px 10px 0; display:flex; align-items:center; font-size:16px; font-weight:700; color:${st.fg}; letter-spacing:-2px; line-height:1;">⋮⋮</span>
@@ -1138,7 +1177,7 @@ function renderKlussenVoltooid(){
   const kaart = document.getElementById("klussenVoltooidKaart");
   kaart.classList.toggle("hidden", !toonVoltooid);
   if(!toonVoltooid) return;
-  const voltooid = taken.filter(t=>t.frequentie === "Eenmalig" && t.voltooid)
+  const voltooid = taken.filter(t=>t.frequentie === "Eenmalig" && t.voltooid && !t.eigenaar)
     .sort((a,b)=> new Date(b.voltooidOp||0) - new Date(a.voltooidOp||0));
   document.getElementById("klussenVoltooid").innerHTML = voltooid.length
     ? voltooid.map(t=>renderTaakRij(t)).join('')
@@ -1152,7 +1191,7 @@ function renderKlussenVoltooid(){
 document.getElementById("toonVoltooideKlussen").addEventListener("change", renderKlussenVoltooid);
 
 function renderKlussen(){
-  const klussen = taken.filter(t=>t.frequentie === "Eenmalig" && !t.voltooid);
+  const klussen = taken.filter(t=>t.frequentie === "Eenmalig" && !t.voltooid && !t.eigenaar);
   const modus = document.getElementById("sorteerKlussen").value;
   document.getElementById("klussenNormaleWeergave").classList.toggle("hidden", modus !== "status");
   document.getElementById("klussenLocatieWeergave").classList.toggle("hidden", modus !== "locatie");
@@ -1188,8 +1227,44 @@ function renderKlussen(){
   renderDashboard();
 }
 
+/* Eigen (persoonlijke) taken — zelfde opzet als Klussen, maar alleen de taken
+   van het ingelogde profiel. Let op: dit is een filter in de app, geen echte
+   databasebeveiliging — iedereen gebruikt dezelfde Supabase-sleutel, dus dit
+   houdt het overzichtelijk voor elkaar, het is geen slot op de data zelf. */
+function renderEigenTakenVoltooid(){
+  const vinkje = document.getElementById("toonVoltooideEigenTaken");
+  if(!vinkje) return;
+  const toonVoltooid = vinkje.checked;
+  localStorage.setItem("huisapp-toon-voltooide-eigen-taken", toonVoltooid ? "1" : "0");
+  const kaart = document.getElementById("eigenTakenVoltooidKaart");
+  kaart.classList.toggle("hidden", !toonVoltooid);
+  if(!toonVoltooid) return;
+  const voltooid = taken.filter(t=>t.frequentie === "Eenmalig" && t.voltooid && t.eigenaar === huidigProfiel)
+    .sort((a,b)=> new Date(b.voltooidOp||0) - new Date(a.voltooidOp||0));
+  document.getElementById("eigenTakenVoltooid").innerHTML = voltooid.length
+    ? voltooid.map(t=>renderTaakRij(t)).join('')
+    : `<p style="color:var(--text-muted); font-size:13px;">Nog geen voltooide taken.</p>`;
+}
+function renderEigenTaken(){
+  const sorteerEl = document.getElementById("sorteerEigenTaken");
+  if(!sorteerEl) return; // pagina nog niet in de DOM op dit moment
+  const eigenTaken = taken.filter(t=>t.frequentie === "Eenmalig" && !t.voltooid && t.eigenaar === huidigProfiel);
+  renderEigenTakenVoltooid();
+  const backlog = sorteerOpUrgentieDanNaam(eigenTaken.filter(t=>!t.geplandOp));
+  const gepland = eigenTaken.filter(t=>t.geplandOp).sort((a,b)=>(a.volgorde||0)-(b.volgorde||0));
+  document.getElementById("eigenTakenBacklog").innerHTML = backlog.length ? backlog.map(t=>renderTaakRij(t)).join('') : `<p style="color:var(--text-muted); font-size:13px;">Backlog is leeg.</p>`;
+  document.getElementById("eigenTakenGepland").innerHTML = gepland.length ? gepland.map(t=>renderTaakRij(t)).join('') : `<p style="color:var(--text-muted); font-size:13px;">Nog niets ingepland.</p>`;
+  [document.getElementById("eigenTakenBacklog"), document.getElementById("eigenTakenGepland")].forEach(el=>{
+    new Sortable(el, {animation:150, forceFallback:true, handle:".sleep-handle", onEnd:async ()=>{
+      const ids = [...el.querySelectorAll("[data-taak-id]")].map(x=>x.dataset.taakId);
+      ids.forEach((id,i)=>{ const t = taken.find(t=>t.id===id); if(t) t.volgorde = i; });
+      await Promise.all(ids.map((id,i)=> db.from('taken').update({volgorde:i}).eq('id', id)));
+    }});
+  });
+}
+
 function renderDashboard(){
-  const weekendTaken = taken.filter(t=>t.ditWeekend && !t.voltooid);
+  const weekendTaken = taken.filter(t=>t.ditWeekend && !t.voltooid && (!t.eigenaar || t.eigenaar===huidigProfiel));
   const elWeekend = document.getElementById("dashWeekend");
   elWeekend.innerHTML = weekendTaken.length ? weekendTaken.map(t=>{
     const info = catInfo(t.categorie);
@@ -1200,6 +1275,19 @@ function renderDashboard(){
     </div>`;
   }).join('') : `<span style="font-size:13px; color:var(--text-muted);">Nog niets geselecteerd — kies taken in Onderhoud of Klussen met het ster-icoontje.</span>`;
 
+  const werkweekTaken = taken.filter(t=>t.dezeWerkweek && !t.voltooid && (!t.eigenaar || t.eigenaar===huidigProfiel));
+  const elWerkweek = document.getElementById("dashWerkweek");
+  if(elWerkweek){
+    elWerkweek.innerHTML = werkweekTaken.length ? werkweekTaken.map(t=>{
+      const info = catInfo(t.categorie);
+      return `<div class="task-row" style="border-left-color:${info.fg};">
+        <span class="icon" style="background:${info.bg}; color:${info.fg};"><i class="ti ${info.icon}"></i></span>
+        <span class="label">${t.naam}</span>
+        <input type="checkbox" onchange="afgerondOp('${t.id}', lokaleDatumString(new Date()))">
+      </div>`;
+    }).join('') : `<span style="font-size:13px; color:var(--text-muted);">Niks geselecteerd — zet een taak op "deze werkweek" via het ⋮-menu.</span>`;
+  }
+
   const onbekendAantal = taken.filter(t=>t.frequentie === "Onbekend").length;
   document.getElementById("onbekendBanner").innerHTML = onbekendAantal ? `
     <button class="onbekend-banner" onclick="schakelPagina('onderhoud')">
@@ -1207,6 +1295,60 @@ function renderDashboard(){
       ${onbekendAantal} onderhoudstaken hebben geen frequentie en herhalen dus niet — bekijk ze in Onderhoud
     </button>` : '';
 }
+
+/* --- Prestaties: wie heeft deze week (sinds maandag) wat afgerond. Gebruikt
+   gewoon de velden die er al zijn (laatstGedaanDoor/voltooidOp/laatstGedaan) —
+   geen nieuwe opslag nodig, puur een leuk overzichtje om elkaar te zien scoren. */
+function huidigeWeekBereik(){
+  const nu = new Date();
+  const dagIndex = (nu.getDay() + 6) % 7; // 0 = maandag
+  const maandag = new Date(nu); maandag.setDate(nu.getDate() - dagIndex); maandag.setHours(0,0,0,0);
+  const zondag = new Date(maandag); zondag.setDate(maandag.getDate() + 6); zondag.setHours(23,59,59,999);
+  return {maandag, zondag};
+}
+function voltooidDezeWeek(){
+  const {maandag, zondag} = huidigeWeekBereik();
+  const valtErbinnen = (datumStr)=>{
+    if(!datumStr) return false;
+    const d = new Date(datumStr);
+    return d >= maandag && d <= zondag;
+  };
+  const resultaten = [];
+  taken.forEach(t=>{
+    if(t.eigenaar && t.eigenaar !== huidigProfiel) return; // eigen taken van een ander blijven prive
+    if(t.frequentie === "Eenmalig"){
+      if(t.voltooid && valtErbinnen(t.voltooidOp)) resultaten.push({naam:t.naam, door:t.laatstGedaanDoor || "onbekend", datum:t.voltooidOp});
+    } else if(valtErbinnen(t.laatstGedaan)){
+      resultaten.push({naam:t.naam, door:t.laatstGedaanDoor || "onbekend", datum:t.laatstGedaan});
+    }
+  });
+  return resultaten;
+}
+function renderPrestaties(){
+  const voltooid = voltooidDezeWeek();
+  if(voltooid.length === 0) return `<p style="font-size:13px; color:var(--text-muted);">Nog niks afgerond deze week — kom op! 💪</p>`;
+  const perPersoon = {};
+  voltooid.forEach(v=>{ (perPersoon[v.door] = perPersoon[v.door] || []).push(v); });
+  const namen = Object.keys(perPersoon).sort((a,b)=> perPersoon[b].length - perPersoon[a].length);
+  return namen.map(naam=>`
+    <div style="margin-bottom:16px;">
+      <div style="display:flex; justify-content:space-between; align-items:baseline; margin-bottom:4px;">
+        <strong style="font-size:15px;">${naam}</strong>
+        <span style="font-size:13px; color:var(--text-muted);">${perPersoon[naam].length} ${perPersoon[naam].length===1?'taak':'taken'}</span>
+      </div>
+      <ul style="margin:0; padding-left:18px; font-size:13px; color:var(--text-2);">
+        ${perPersoon[naam].sort((a,b)=>new Date(b.datum)-new Date(a.datum)).map(v=>`<li>${v.naam}</li>`).join('')}
+      </ul>
+    </div>`).join('');
+}
+window.toonPrestaties = function(){
+  toonModal(`
+    <h3>Deze week 🏆</h3>
+    <p style="font-size:13px; color:var(--text-muted); margin-top:-6px;">Wie heeft wat afgerond sinds maandag.</p>
+    <div>${renderPrestaties()}</div>
+    <div class="modal-actions"><button class="primary" onclick="sluitModal()">Sluiten</button></div>
+  `);
+};
 
 const GOOGLE_CLIENT_ID = "552508346604-ifcqulvr076p5jn9l1if1f0j78ik9q1a.apps.googleusercontent.com";
 let googleToken = null;
@@ -2513,20 +2655,23 @@ function toonModal(html){
 }
 function sluitModal(){ document.getElementById("modalRoot").innerHTML = ""; }
 
-function openNieuweTaakModal(standaardFrequentie, bestaandeTaak){
+function openNieuweTaakModal(standaardFrequentie, bestaandeTaak, eigenTaak){
   const t = bestaandeTaak;
+  const isEigen = !!eigenTaak || (t && !!t.eigenaar);
   toonModal(`
-    <h3>${t?'Taak bewerken':'Nieuwe taak'}</h3>
+    <h3>${t?'Taak bewerken':(isEigen?'Nieuwe eigen taak':'Nieuwe taak')}</h3>
+    <input type="hidden" id="nieuweIsEigen" value="${isEigen?'1':'0'}">
     <label>Naam</label>
     <input type="text" id="nieuweNaam" placeholder="bv. Dakgoot schoonmaken" value="${t?t.naam:''}">
     <label>Categorie</label>
     <select id="nieuweCategorie" class="modal-categorie-select"></select>
     <input type="text" id="nieuweCategorieNaam" class="hidden" placeholder="Naam nieuwe categorie">
+    ${isEigen ? `<input type="hidden" id="nieuweFrequentie" value="Eenmalig">` : `
     <label>Frequentie</label>
     <select id="nieuweFrequentie">
       ${FREQUENTIE_OPTIES.map(f=>`<option ${f===(t?t.frequentie:standaardFrequentie)?'selected':''}>${f}</option>`).join('')}
-    </select>
-    <div id="geplandVeld" class="${(t?t.frequentie:standaardFrequentie)==='Eenmalig'?'':'hidden'}">
+    </select>`}
+    <div id="geplandVeld" class="${isEigen || (t?t.frequentie:standaardFrequentie)==='Eenmalig'?'':'hidden'}">
       <label>Gepland op (optioneel)</label>
       <input type="date" id="nieuweGeplandOp" value="${t&&t.geplandOp?t.geplandOp:''}">
     </div>
@@ -2541,9 +2686,12 @@ function openNieuweTaakModal(standaardFrequentie, bestaandeTaak){
   document.getElementById("nieuweCategorie").addEventListener("change", (e)=>{
     document.getElementById("nieuweCategorieNaam").classList.toggle("hidden", e.target.value !== "__nieuw__");
   });
-  document.getElementById("nieuweFrequentie").addEventListener("change", (e)=>{
-    document.getElementById("geplandVeld").classList.toggle("hidden", e.target.value !== "Eenmalig");
-  });
+  const freqEl = document.getElementById("nieuweFrequentie");
+  if(freqEl.tagName === "SELECT"){
+    freqEl.addEventListener("change", (e)=>{
+      document.getElementById("geplandVeld").classList.toggle("hidden", e.target.value !== "Eenmalig");
+    });
+  }
 }
 window.bewerkTaak = function(id){
   const t = taken.find(x=>x.id===id);
@@ -2556,6 +2704,8 @@ document.getElementById("zoekOnderhoud").addEventListener("input", renderOnderho
 document.getElementById("sorteerOnderhoud").addEventListener("change", renderOnderhoud);
 document.getElementById("btnNieuweTaakKlus").addEventListener("click", ()=>openNieuweTaakModal("Eenmalig"));
 document.getElementById("sorteerKlussen").addEventListener("change", renderKlussen);
+document.getElementById("btnNieuweEigenTaak").addEventListener("click", ()=>openNieuweTaakModal("Eenmalig", null, true));
+document.getElementById("toonVoltooideEigenTaken").addEventListener("change", renderEigenTakenVoltooid);
 
 window.opslaanNieuweTaak = async function(bestaandId){
   const naam = document.getElementById("nieuweNaam").value.trim();
@@ -2564,6 +2714,8 @@ window.opslaanNieuweTaak = async function(bestaandId){
   const frequentie = document.getElementById("nieuweFrequentie").value;
   const geplandOpEl = document.getElementById("nieuweGeplandOp");
   const geplandOp = geplandOpEl ? geplandOpEl.value : "";
+  const isEigenEl = document.getElementById("nieuweIsEigen");
+  const isEigen = isEigenEl && isEigenEl.value === "1";
 
   if(!naam){ document.getElementById("modalError").textContent = "Vul een naam in."; return; }
   if(categorie === "__nieuw__"){
@@ -2581,27 +2733,29 @@ window.opslaanNieuweTaak = async function(bestaandId){
     Object.assign(t, {naam, categorie, frequentie, geplandOp: geplandOp || null});
   } else {
     const laatstGedaan = frequentie === "Eenmalig" || frequentie === "Onbekend" ? null : lokaleDatumString(new Date());
+    const eigenaar = isEigen ? huidigProfiel : null;
     const {data, error} = await db.from('taken').insert({
       naam, categorie_id: categorieIdVan[categorie], frequentie,
-      laatst_gedaan: laatstGedaan, gepland_op: geplandOp || null, volgorde: 9999
+      laatst_gedaan: laatstGedaan, gepland_op: geplandOp || null, volgorde: 9999, eigenaar
     }).select().single();
     if(error){ document.getElementById("modalError").textContent = "Opslaan mislukt, probeer opnieuw."; return; }
     taken.push({
       id:data.id, naam, categorie, frequentie,
-      laatstGedaan, geplandOp: geplandOp || null, voltooid:false, volgorde:9999
+      laatstGedaan, geplandOp: geplandOp || null, voltooid:false, volgorde:9999, eigenaar,
+      ditWeekend:false, volgendeWeek:false, dezeWerkweek:false
     });
   }
   vulCategorieSelects();
-  renderOnderhoud(); renderKlussen();
+  renderOnderhoud(); renderKlussen(); if(typeof renderEigenTaken==="function") renderEigenTaken();
   sluitModal();
 };
 
 window.weekendAfsluiten = async function(){
-  const nogNietKlaar = taken.filter(t=>t.ditWeekend && !t.voltooid);
+  const nogNietKlaar = taken.filter(t=>t.ditWeekend && !t.voltooid && (!t.eigenaar || t.eigenaar===huidigProfiel));
   if(nogNietKlaar.length === 0){ renderDashboard(); return; }
   nogNietKlaar.forEach(t=> t.ditWeekend = false);
   await Promise.all(nogNietKlaar.map(t=> db.from('taken').update({dit_weekend:false}).eq('id', t.id)));
-  renderOnderhoud(); renderKlussen(); renderDashboard();
+  renderOnderhoud(); renderKlussen(); if(typeof renderEigenTaken==="function") renderEigenTaken(); renderDashboard();
 };
 
 /* --- Plan je weekend: loop taken door die nog ergens een keuze nodig hebben
@@ -2612,13 +2766,14 @@ function kandidatenVoorWeekendplanning(){
   const vandaag = new Date(new Date().toDateString());
   return taken.filter(t=>{
     if(weekendplanOvergeslagen.has(t.id)) return false;
+    if(t.eigenaar && t.eigenaar !== huidigProfiel) return false;
     if(t.frequentie === "Eenmalig"){
-      if(t.voltooid || t.ditWeekend || t.volgendeWeek) return false;
+      if(t.voltooid || t.ditWeekend || t.volgendeWeek || t.dezeWerkweek) return false;
       if(t.geplandOp) return new Date(t.geplandOp) < vandaag; // alleen te laat geplande klussen
       return true; // nog niet gepland
     }
     if(t.frequentie === "Onbekend") return false;
-    if(t.ditWeekend || t.volgendeWeek) return false;
+    if(t.ditWeekend || t.volgendeWeek || t.dezeWerkweek) return false;
     const {status} = berekenStatus(t);
     return status === "te laat" || status === "binnenkort";
   }).sort((a,b)=>a.naam.localeCompare(b.naam));
@@ -2662,20 +2817,33 @@ window.wisselWeekend = async function(taakId){
   const taak = taken.find(t=>t.id===taakId);
   if(!taak) return;
   taak.ditWeekend = !taak.ditWeekend;
-  if(taak.ditWeekend) taak.volgendeWeek = false;
-  const {error} = await db.from('taken').update({dit_weekend: taak.ditWeekend, volgende_week: taak.volgendeWeek}).eq('id', taakId);
+  if(taak.ditWeekend){ taak.volgendeWeek = false; taak.dezeWerkweek = false; }
+  const {error} = await db.from('taken').update({dit_weekend: taak.ditWeekend, volgende_week: taak.volgendeWeek, deze_werkweek: taak.dezeWerkweek}).eq('id', taakId);
   if(error){ toonDebugFout(error); return; }
-  renderOnderhoud(); renderKlussen();
+  renderOnderhoud(); renderKlussen(); if(typeof renderEigenTaken==="function") renderEigenTaken(); renderDashboard();
   verversWeekendplanModalAlsOpen();
 };
 window.wisselVolgendeWeek = async function(taakId){
   const taak = taken.find(t=>t.id===taakId);
   if(!taak) return;
   taak.volgendeWeek = !taak.volgendeWeek;
-  if(taak.volgendeWeek) taak.ditWeekend = false;
-  const {error} = await db.from('taken').update({volgende_week: taak.volgendeWeek, dit_weekend: taak.ditWeekend}).eq('id', taakId);
+  if(taak.volgendeWeek){ taak.ditWeekend = false; taak.dezeWerkweek = false; }
+  const {error} = await db.from('taken').update({volgende_week: taak.volgendeWeek, dit_weekend: taak.ditWeekend, deze_werkweek: taak.dezeWerkweek}).eq('id', taakId);
   if(error){ toonDebugFout(error); return; }
-  renderOnderhoud(); renderKlussen();
+  renderOnderhoud(); renderKlussen(); if(typeof renderEigenTaken==="function") renderEigenTaken(); renderDashboard();
+  verversWeekendplanModalAlsOpen();
+};
+/* "Deze werkweek" — zelfde soort vage bucket als "dit weekend", maar voor
+   ma-vr: kleine taakjes die je toevallig een avond tijd/zin voor hebt,
+   zonder dat je een exacte dag hoeft te kiezen. */
+window.wisselDezeWerkweek = async function(taakId){
+  const taak = taken.find(t=>t.id===taakId);
+  if(!taak) return;
+  taak.dezeWerkweek = !taak.dezeWerkweek;
+  if(taak.dezeWerkweek){ taak.ditWeekend = false; taak.volgendeWeek = false; }
+  const {error} = await db.from('taken').update({deze_werkweek: taak.dezeWerkweek, dit_weekend: taak.ditWeekend, volgende_week: taak.volgendeWeek}).eq('id', taakId);
+  if(error){ toonDebugFout(error); return; }
+  renderOnderhoud(); renderKlussen(); if(typeof renderEigenTaken==="function") renderEigenTaken(); renderDashboard();
   verversWeekendplanModalAlsOpen();
 };
 /* Uitstellen: taak is niet gedaan, maar duikt tot deze datum niet meer op als
@@ -2686,7 +2854,7 @@ window.uitstellenTot = async function(taakId, datum){
   taak.uitgesteldTot = datum || null;
   const {error} = await db.from('taken').update({uitgesteld_tot: datum || null}).eq('id', taakId);
   if(error){ toonDebugFout(error); return; }
-  renderOnderhoud(); renderKlussen();
+  renderOnderhoud(); renderKlussen(); if(typeof renderEigenTaken==="function") renderEigenTaken();
   verversWeekendplanModalAlsOpen();
 };
 /* Specifieke dag plannen — werkt voor elke taak, elke dag van de week, niet
@@ -2698,9 +2866,10 @@ window.planOpDatum = async function(taakId, datum){
   taak.geplandOp = datum;
   taak.ditWeekend = false;
   taak.volgendeWeek = false;
-  const {error} = await db.from('taken').update({gepland_op: datum, dit_weekend:false, volgende_week:false}).eq('id', taakId);
+  taak.dezeWerkweek = false;
+  const {error} = await db.from('taken').update({gepland_op: datum, dit_weekend:false, volgende_week:false, deze_werkweek:false}).eq('id', taakId);
   if(error){ toonDebugFout(error); return; }
-  renderOnderhoud(); renderKlussen(); renderDashboard();
+  renderOnderhoud(); renderKlussen(); if(typeof renderEigenTaken==="function") renderEigenTaken(); renderDashboard();
   verversWeekendplanModalAlsOpen();
 };
 window.toonCtxMenu = function(evt, taakId){
@@ -2714,6 +2883,7 @@ window.toonCtxMenu = function(evt, taakId){
     <div class="ctxmenu" style="left:${x}px; top:${y}px;" onclick="event.stopPropagation();">
       <button onclick="afgerondOp('${taakId}', lokaleDatumString(new Date())); sluitCtx();"><i class="ti ti-check"></i>Vandaag afgerond</button>
       <button onclick="wisselWeekend('${taakId}'); sluitCtx();" style="color:${taak.ditWeekend?'var(--pink)':'inherit'};"><i class="ti ${taak.ditWeekend?'ti-star-filled':'ti-star'}"></i>${taak.ditWeekend?'Van dit weekend af':'Toevoegen aan dit weekend'}</button>
+      <button onclick="wisselDezeWerkweek('${taakId}'); sluitCtx();" style="color:${taak.dezeWerkweek?'var(--teal)':'inherit'};"><i class="ti ti-briefcase"></i>${taak.dezeWerkweek?'Van deze werkweek af':'Toevoegen aan deze werkweek'}</button>
       <button onclick="wisselVolgendeWeek('${taakId}'); sluitCtx();" style="color:${taak.volgendeWeek?'var(--blue)':'inherit'};"><i class="ti ti-calendar-event"></i>${taak.volgendeWeek?'Van volgende week af':'Toevoegen aan volgende week'}</button>
       <div class="datepick" style="flex-direction:column; align-items:stretch; gap:4px;">
         <label style="font-size:11px; color:var(--text-muted);">Specifieke dag plannen</label>
@@ -2748,7 +2918,7 @@ window.wijzigFrequentie = async function(taakId, nieuweFrequentie){
   if(!taak.laatstGedaan) taak.laatstGedaan = lokaleDatumString(new Date());
   const {error} = await db.from('taken').update({frequentie: nieuweFrequentie, laatst_gedaan: taak.laatstGedaan}).eq('id', taakId);
   if(error){ toonDebugFout(error); return; }
-  renderOnderhoud(); renderKlussen();
+  renderOnderhoud(); renderKlussen(); if(typeof renderEigenTaken==="function") renderEigenTaken();
 };
 window.sluitCtx = function(){ document.getElementById("ctxRoot").innerHTML = ""; };
 window.afgerondOpVeld = function(taakId){
@@ -2763,20 +2933,22 @@ window.afgerondOp = async function(taakId, datum){
     taak.voltooid = true;
     taak.ditWeekend = false;
     taak.volgendeWeek = false;
+    taak.dezeWerkweek = false;
     taak.laatstGedaanDoor = huidigProfiel;
     taak.voltooidOp = nu;
-    const {error} = await db.from('taken').update({voltooid:true, dit_weekend:false, volgende_week:false, laatst_gedaan_door:huidigProfiel, voltooid_op:nu}).eq('id', taakId);
+    const {error} = await db.from('taken').update({voltooid:true, dit_weekend:false, volgende_week:false, deze_werkweek:false, laatst_gedaan_door:huidigProfiel, voltooid_op:nu}).eq('id', taakId);
     if(error){ toonDebugFout(error); return; }
   } else {
     taak.laatstGedaan = datum;
     taak.ditWeekend = false;
     taak.volgendeWeek = false;
+    taak.dezeWerkweek = false;
     taak.uitgesteldTot = null;
     taak.laatstGedaanDoor = huidigProfiel;
-    const {error} = await db.from('taken').update({laatst_gedaan: datum, dit_weekend:false, volgende_week:false, uitgesteld_tot:null, laatst_gedaan_door:huidigProfiel}).eq('id', taakId);
+    const {error} = await db.from('taken').update({laatst_gedaan: datum, dit_weekend:false, volgende_week:false, deze_werkweek:false, uitgesteld_tot:null, laatst_gedaan_door:huidigProfiel}).eq('id', taakId);
     if(error){ toonDebugFout(error); return; }
   }
-  renderOnderhoud(); renderKlussen();
+  renderOnderhoud(); renderKlussen(); if(typeof renderEigenTaken==="function") renderEigenTaken();
   verversWeekendplanModalAlsOpen();
 };
 window.heropenKlus = async function(taakId){
@@ -2786,14 +2958,14 @@ window.heropenKlus = async function(taakId){
   taak.voltooidOp = null;
   const {error} = await db.from('taken').update({voltooid:false, voltooid_op:null}).eq('id', taakId);
   if(error){ toonDebugFout(error); return; }
-  renderKlussen();
+  renderKlussen(); if(typeof renderEigenTaken==="function") renderEigenTaken();
   verversWeekendplanModalAlsOpen();
 };
 window.verwijderTaak = async function(taakId){
   taken = taken.filter(t=>t.id!==taakId);
   const {error} = await db.from('taken').delete().eq('id', taakId);
   if(error){ toonDebugFout(error); }
-  renderOnderhoud(); renderKlussen();
+  renderOnderhoud(); renderKlussen(); if(typeof renderEigenTaken==="function") renderEigenTaken();
   verversWeekendplanModalAlsOpen();
 };
 
@@ -2836,6 +3008,7 @@ function schakelPagina(page){
       renderLijstjeInhoud();
     })();
   }
+  if(page === "taken"){ renderEigenTaken(); }
 }
 verplaatsAgendaWidget("dashboard");
 document.querySelectorAll("nav .navitem").forEach(btn=>{
@@ -2902,6 +3075,8 @@ pasThemaToe(localStorage.getItem("huisapp-thema") || "light");
 
 async function init(){
   document.getElementById("toonVoltooideKlussen").checked = localStorage.getItem("huisapp-toon-voltooide-klussen") === "1";
+  const toonEigenVoltooidEl = document.getElementById("toonVoltooideEigenTaken");
+  if(toonEigenVoltooidEl) toonEigenVoltooidEl.checked = localStorage.getItem("huisapp-toon-voltooide-eigen-taken") === "1";
   await laadCategorieen();
   await laadTaken();
   vulCategorieSelects();
@@ -2920,7 +3095,7 @@ async function init(){
   renderWizard();
   renderCatalogus();
   renderVakantieDashboardKaart();
-  renderOnderhoud(); renderKlussen(); renderDashboard();
+  renderOnderhoud(); renderKlussen(); if(typeof renderEigenTaken==="function") renderEigenTaken(); renderDashboard();
   renderAgendaWeek();
   initGoogle();
   renderPinDots(); bouwKeypad();
